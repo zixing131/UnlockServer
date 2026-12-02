@@ -53,3 +53,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-provider-protoc
 6. 多次点击并检查日志：WPF `Logs` 应出现“进程会话 …，目标会话 …”；`C:\ProgramData\UnlockServer\provider.log` 应出现 `GetSerialization: submitted` 与 `ReportResult` 的结果。
 
 若仍无法解锁，请提供具体时间及上述两处日志对应片段，以区分“设备未发现”“请求没到目标 LogonUI”“Windows 拒绝认证”。
+
+## 实机失败后的诊断收集
+
+2026-09-28 用户反馈 v2.3.2 在实机仍失败。目前尚未取得失败日志，不能认定上述修改已经解决该场景。
+
+将 `scripts/collect-unlock-diagnostics.ps1` 和同名 `.cmd` 放到实际运行的 `UnlockServer.exe` 旁边。保持远程连接，复现失败后立即运行 `.cmd`（可以从远程会话运行）；以管理员身份运行可读取更多认证事件和组件信息。把桌面生成的 `UnlockServer-diagnostics-*.zip` 与失败时间、锁屏提示文字一起提供。
+
+脚本收集程序与已注册组件的哈希、进程会话、可读取的已加载组件路径、协议状态、日志末尾、蓝牙驱动版本及近期认证失败错误码。它不读取保存密码的 `local.cred` 或应用配置，不修改注册、凭据和会话。无法读取的项目记录在 `collection-notes.txt`，不会阻止其余项目打包。该收集脚本已在 Windows 11 的 Windows PowerShell 5.1 中运行验证；它不是解锁修复补丁。
