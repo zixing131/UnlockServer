@@ -16,7 +16,8 @@ namespace UnlockServer.Models
             {
                 Name = Name, Address = Address, Rssi = Rssi, Type = Type,
                 IsPaired = IsPaired, IsConnected = IsConnected, LastSeen = LastSeen,
-                MetadataTimestamp = MetadataTimestamp
+                MetadataTimestamp = MetadataTimestamp,
+                ClassicPairing = ClassicPairing, BlePairing = BlePairing
             };
         }
 
@@ -109,6 +110,8 @@ namespace UnlockServer.Models
         }
 
         internal long MetadataTimestamp { get; set; }
+        internal bool? ClassicPairing { get; set; }
+        internal bool? BlePairing { get; set; }
 
         public bool HasRecentSignal(DateTime now, int timeoutSeconds)
         {

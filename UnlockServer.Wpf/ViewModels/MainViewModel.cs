@@ -99,7 +99,7 @@ namespace UnlockServer.ViewModels
 
         public bool HasMultipleDevices => BoundDevices.Count > 1;
 
-        public string InstallButtonText => LocalUnlock.IsProviderRegistered() ? "更新密码" : "启用本机解锁";
+        public string InstallButtonText => LocalUnlock.IsProviderRegistered() ? "更新本机解锁" : "启用本机解锁";
 
         public string SetupHint
         {
@@ -125,8 +125,7 @@ namespace UnlockServer.ViewModels
 
         public bool IsLocalUnlockReady => LocalUnlock.CanUnlock();
 
-        public bool CanUninstallLocalUnlock =>
-            LocalUnlock.IsProviderRegistered() || LocalUnlock.HasSavedCredential();
+        public bool CanUninstallLocalUnlock => LocalUnlock.HasLocalUnlockArtifacts();
 
         public bool CanTestUnlock => LocalUnlock.IsProviderRegistered();
 
@@ -194,7 +193,7 @@ namespace UnlockServer.ViewModels
             _autoSaveTimer.Start();
         }
 
-        private void PersistSettings(bool showError)
+        private void PersistSettings(bool showError, bool saveLocalCredential = true)
         {
             try
             {
@@ -207,15 +206,18 @@ namespace UnlockServer.ViewModels
                 }
 
                 WanClient.reloadConfig();
-                if (Settings.UseLocalUnlock &&
+                bool credentialsSaved = true;
+                if (saveLocalCredential && Settings.UseLocalUnlock && LocalUnlock.IsProviderRegistered() &&
                     !string.IsNullOrEmpty(Settings.Username) &&
                     !string.IsNullOrEmpty(Settings.Password))
                 {
-                    LocalUnlock.SaveCredential(Settings.Username, Settings.Password);
+                    credentialsSaved = LocalUnlock.SaveCredential(Settings.Username, Settings.Password);
                 }
 
                 ApplySettingsToManager();
                 RefreshLocalUnlockStatus();
+                if (!credentialsSaved)
+                    LocalUnlockStatus = "Windows 密码保存失败，请重试更新本机解锁。";
                 RefreshSetupHint();
             }
             catch (Exception ex)
@@ -256,34 +258,53 @@ namespace UnlockServer.ViewModels
                     return;
                 }
 
-                PersistSettings(false);
-                LocalUnlock.SaveCredential(Settings.Username, Settings.Password);
-
-                if (LocalUnlock.IsProviderRegistered())
+                var alreadyInstalled = LocalUnlock.IsProviderRegistered();
+                var needsInstall = !alreadyInstalled || LocalUnlock.IsProviderUpdateAvailable();
+                if (needsInstall)
                 {
-                    RefreshLocalUnlockStatus();
-                    MessageDialog.ShowSuccess("本机解锁凭据已更新。");
-                    return;
+                    var confirmation = alreadyInstalled
+                        ? "发现不同版本的锁屏组件，需要管理员权限更新。更新后请重启 Windows。是否继续？"
+                        : "将安装本机解锁组件，锁屏后可由本机直接解锁。是否继续？";
+                    if (!MessageDialog.ShowConfirm(confirmation))
+                        return;
+
+                    if (!LocalUnlock.RelaunchElevatedToInstall())
+                    {
+                        RefreshLocalUnlockStatus();
+                        MessageDialog.ShowWarning("组件安装或更新未完成。请检查管理员授权和锁屏组件是否被占用。");
+                        return;
+                    }
                 }
 
-                if (!MessageDialog.ShowConfirm("将安装本机解锁组件，锁屏后可由本机直接解锁。是否继续？"))
+                if (!SaveLocalCredential())
                     return;
 
-                if (LocalUnlock.RelaunchElevatedToInstall())
+                PersistSettings(false, saveLocalCredential: false);
+                RefreshLocalUnlockStatus();
+                if (needsInstall)
                 {
-                    RefreshLocalUnlockStatus();
-                    MessageDialog.ShowSuccess("本机解锁已启用。之后靠近绑定设备即可自动解锁，无需远程服务。");
+                    MessageDialog.ShowSuccess(alreadyInstalled
+                        ? "本机解锁组件和密码已更新。请重启 Windows 以加载新组件。"
+                        : "本机解锁已启用。之后靠近绑定设备即可自动解锁，无需远程服务。");
                 }
                 else
-                {
-                    RefreshLocalUnlockStatus();
-                    MessageDialog.ShowWarning("安装未完成。也可继续使用远程解锁服务作为备用。");
-                }
+                    MessageDialog.ShowSuccess("本机解锁凭据已更新。");
             }
             catch (Exception ex)
             {
                 MessageDialog.ShowError("安装失败: " + ex.Message);
             }
+        }
+
+        private bool SaveLocalCredential()
+        {
+            if (LocalUnlock.SaveCredential(Settings.Username, Settings.Password))
+                return true;
+
+            RefreshLocalUnlockStatus();
+            LocalUnlockStatus = "Windows 密码保存失败，请重试更新本机解锁。";
+            MessageDialog.ShowError(LocalUnlockStatus);
+            return false;
         }
 
         private void UninstallLocalUnlock(object parameter)
@@ -296,18 +317,21 @@ namespace UnlockServer.ViewModels
                     return;
                 }
 
-                if (!MessageDialog.ShowConfirm("将卸载锁屏解锁组件，并删除已保存的 Windows 密码。锁屏后需用密码或 PIN 登录。是否继续？"))
+                if (!MessageDialog.ShowConfirm("将卸载锁屏解锁组件，并删除本机锁屏组件保存的凭据。锁屏后需用密码或 PIN 登录。是否继续？"))
                     return;
 
-                var ok = LocalUnlock.RelaunchElevatedToUninstall();
-                Settings.UseLocalUnlock = false;
-                PersistSettings(false);
-                RefreshLocalUnlockStatus();
+                if (!LocalUnlock.RelaunchElevatedToUninstall())
+                {
+                    RefreshLocalUnlockStatus();
+                    MessageDialog.ShowWarning("卸载未完成。请检查管理员授权，或重启 Windows 后再试。");
+                    return;
+                }
 
-                if (ok || !LocalUnlock.IsProviderRegistered())
-                    MessageDialog.ShowSuccess("本机解锁已卸载。锁屏图标会在下次锁屏后消失。");
-                else
-                    MessageDialog.ShowWarning("卸载未完成。可再试一次，或锁屏一次后再卸载。");
+                Settings.UseLocalUnlock = false;
+                _autoSaveTimer.Stop();
+                PersistSettings(false, saveLocalCredential: false);
+                RefreshLocalUnlockStatus();
+                MessageDialog.ShowSuccess("本机解锁已卸载。锁屏图标会在下次锁屏后消失。");
             }
             catch (Exception ex)
             {
@@ -324,8 +348,9 @@ namespace UnlockServer.ViewModels
 
                 if (!string.IsNullOrEmpty(Settings.Username) && !string.IsNullOrEmpty(Settings.Password))
                 {
-                    PersistSettings(false);
-                    LocalUnlock.SaveCredential(Settings.Username, Settings.Password);
+                    if (!SaveLocalCredential())
+                        return;
+                    PersistSettings(false, saveLocalCredential: false);
                     RefreshLocalUnlockStatus();
                 }
 

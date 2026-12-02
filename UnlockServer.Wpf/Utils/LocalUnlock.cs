@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -19,6 +20,8 @@ namespace UnlockServer
         public const string EventName = "Global\\UnlockServer.UnlockPulse";
         public const string InstallArg = "--install-local-unlock";
         public const string UninstallArg = "--uninstall-local-unlock";
+        private const string ProviderRegistryPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\";
+        private const string ProviderComKey = @"CLSID\" + ProviderGuid;
 
         private static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "UnlockServer");
@@ -52,12 +55,7 @@ namespace UnlockServer
         {
             try
             {
-                using (var lm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-                using (var key = lm.OpenSubKey(
-                    @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\" + ProviderGuid))
-                {
-                    return key != null;
-                }
+                return RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid);
             }
             catch
             {
@@ -68,6 +66,29 @@ namespace UnlockServer
         public static bool HasSavedCredential()
         {
             return File.Exists(CredPath);
+        }
+
+        internal static bool HasLocalUnlockArtifacts()
+        {
+            if (HasSavedCredential() || File.Exists(GetSecureDllPath())) return true;
+            try
+            {
+                return RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid) ||
+                    RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid.Trim('{', '}')) ||
+                    RegistryKeyExists(RegistryHive.ClassesRoot, ProviderComKey);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.WriteLine($"检查本机解锁卸载状态失败: {ex.Message}");
+                return true;
+            }
+        }
+
+        private static bool RegistryKeyExists(RegistryHive hive, string path)
+        {
+            using (var root = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64))
+            using (var key = root.OpenSubKey(path))
+                return key != null;
         }
 
         public static bool CanUnlock()
@@ -81,6 +102,8 @@ namespace UnlockServer
                 return "本机解锁已启用";
             if (IsProviderRegistered() && !HasSavedCredential())
                 return "组件已安装，请填写 Windows 密码";
+            if (HasLocalUnlockArtifacts())
+                return "本机解锁仍有残留，请重试卸载";
             return "尚未安装本机解锁组件";
         }
 
@@ -289,12 +312,7 @@ namespace UnlockServer
                 if (!IsAdministrator()) return;
                 if (!IsProviderRegistered()) return;
 
-                var dll = FindProviderDll();
-                if (string.IsNullOrEmpty(dll) || !File.Exists(dll)) return;
-
-                var dest = GetSecureDllPath();
-                var needCopy = !File.Exists(dest) || File.GetLastWriteTimeUtc(dll) > File.GetLastWriteTimeUtc(dest);
-                if (needCopy)
+                if (IsProviderUpdateAvailable())
                     RunElevatedInstall();
             }
             catch (Exception ex)
@@ -303,10 +321,26 @@ namespace UnlockServer
             }
         }
 
+        internal static bool IsProviderUpdateAvailable()
+            => ShouldUpdateProvider(FindProviderDll(), GetSecureDllPath());
+
+        private static bool ShouldUpdateProvider(string packaged, string installed)
+        {
+            if (!File.Exists(packaged)) return false;
+            if (!File.Exists(installed)) return true;
+            using (var sha = SHA256.Create())
+            using (var source = File.OpenRead(packaged))
+            using (var target = File.OpenRead(installed))
+            {
+                return source.Length != target.Length ||
+                    !sha.ComputeHash(source).SequenceEqual(sha.ComputeHash(target));
+            }
+        }
+
         public static bool RelaunchElevatedToUninstall()
         {
             if (IsAdministrator())
-                return RunElevatedUninstall() == 0 && !IsProviderRegistered();
+                return RunElevatedUninstall() == 0 && !HasLocalUnlockArtifacts();
 
             try
             {
@@ -318,10 +352,8 @@ namespace UnlockServer
                     UseShellExecute = true,
                     Verb = "runas"
                 };
-                var p = Process.Start(psi);
-                if (p == null) return false;
-                p.WaitForExit(60000);
-                return p.ExitCode == 0 && !IsProviderRegistered();
+                using (var p = Process.Start(psi))
+                    return p != null && p.WaitForExit(60000) && p.ExitCode == 0 && !HasLocalUnlockArtifacts();
             }
             catch (Exception ex)
             {
@@ -334,9 +366,9 @@ namespace UnlockServer
         {
             try
             {
-                UnregisterProvider();
-                RemoveLegacyProviderKey();
-                TryDeleteFile(CredPath);
+                var removed = UnregisterProvider();
+                removed &= RemoveLegacyProviderKey();
+                removed &= TryDeleteFile(CredPath);
                 TryDeleteFile(RequestPath);
                 TryDeleteFile(WarnPath);
                 TryDeleteFile(CancelPath);
@@ -360,7 +392,7 @@ namespace UnlockServer
                 TryDeleteFile(Path.Combine(DataDir, "provider.log"));
 
                 var dest = GetSecureDllPath();
-                TryDeleteFile(dest);
+                removed &= TryDeleteFile(dest);
                 try
                 {
                     var dir = Path.GetDirectoryName(dest);
@@ -372,8 +404,14 @@ namespace UnlockServer
                 }
                 catch { }
 
-                LogHelper.WriteLine("本机解锁组件已卸载");
-                return 0;
+                if (removed && !HasLocalUnlockArtifacts())
+                {
+                    LogHelper.WriteLine("本机解锁组件已卸载");
+                    return 0;
+                }
+
+                LogHelper.WriteLine("本机解锁卸载未完成，仍需清理组件或已保存的密码。");
+                return 1;
             }
             catch (Exception ex)
             {
@@ -382,36 +420,26 @@ namespace UnlockServer
             }
         }
 
-        private static void TryDeleteFile(string path)
+        private static bool TryDeleteFile(string path)
         {
             try
             {
-                if (File.Exists(path))
-                    File.Delete(path);
+                File.Delete(path);
+                return true;
             }
+            catch (DirectoryNotFoundException) { return true; }
             catch (Exception ex)
             {
                 LogHelper.WriteLine($"删除失败 {path}: {ex.Message}");
+                return false;
             }
         }
 
-        private static void UnregisterProvider()
+        private static bool UnregisterProvider()
         {
-            try
-            {
-                using (var classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry64))
-                    classes.DeleteSubKeyTree(@"CLSID\" + ProviderGuid, false);
-            }
-            catch { }
-
-            try
-            {
-                using (var lm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-                    lm.DeleteSubKeyTree(
-                        @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\" + ProviderGuid,
-                        false);
-            }
-            catch { }
+            var providerRemoved = TryDeleteRegistryTree(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid);
+            var comRemoved = TryDeleteRegistryTree(RegistryHive.ClassesRoot, ProviderComKey);
+            return providerRemoved && comRemoved;
         }
 
         public static int RunElevatedInstall()
@@ -453,8 +481,11 @@ namespace UnlockServer
             {
                 Path.Combine(dir, ProviderDllName),
                 Path.Combine(dir, "x64", ProviderDllName),
-                Path.Combine(dir, "..", "..", "..", "UnlockServer.Provider", "bin", "Debug", ProviderDllName),
+#if DEBUG
+                Path.Combine(dir, "..", "..", "..", "UnlockServer.Provider", "bin", "Debug", ProviderDllName)
+#else
                 Path.Combine(dir, "..", "..", "..", "UnlockServer.Provider", "bin", "Release", ProviderDllName)
+#endif
             };
             foreach (var path in candidates)
             {
@@ -531,22 +562,28 @@ namespace UnlockServer
             }
         }
 
-        private static void RemoveLegacyProviderKey()
+        private static bool RemoveLegacyProviderKey()
+            => TryDeleteRegistryTree(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid.Trim('{', '}'));
+
+        private static bool TryDeleteRegistryTree(RegistryHive hive, string path)
         {
             try
             {
-                var bare = ProviderGuid.Trim('{', '}');
-                using (var lm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-                    lm.DeleteSubKeyTree(
-                        @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\" + bare, false);
+                using (var root = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64))
+                    root.DeleteSubKeyTree(path, false);
+                return true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                LogHelper.WriteLine($"删除注册项失败 {path}: {ex.Message}");
+                return false;
+            }
         }
 
         private static void RegisterProvider(string dllPath)
         {
             using (var classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry64))
-            using (var clsid = classes.CreateSubKey(@"CLSID\" + ProviderGuid))
+            using (var clsid = classes.CreateSubKey(ProviderComKey))
             {
                 clsid.SetValue(null, "UnlockServer Credential Provider");
                 using (var inproc = clsid.CreateSubKey("InprocServer32"))
@@ -557,8 +594,7 @@ namespace UnlockServer
             }
 
             using (var lm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            using (var cp = lm.CreateSubKey(
-                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\" + ProviderGuid))
+            using (var cp = lm.CreateSubKey(ProviderRegistryPath + ProviderGuid))
             {
                 cp.SetValue(null, "UnlockServer");
             }

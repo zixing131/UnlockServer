@@ -539,7 +539,7 @@ namespace UnlockServer.Services
                     if ((now - observedAt).TotalSeconds <= ScanSilenceThresholdSeconds)
                         ClearStall();
                 }
-                Upsert(address, name, args.RawSignalStrengthInDBm, "BLE", false, observedAt);
+                Upsert(address, name, args.RawSignalStrengthInDBm, "BLE", null, observedAt);
             }
         }
 
@@ -551,7 +551,7 @@ namespace UnlockServer.Services
 
             if (deviceInfo.Properties.ContainsKey(IsConnectedProperty))
                 SetWatcherConnection(address, type, GetIsConnected(deviceInfo.Properties));
-            Upsert(address, deviceInfo.Name, -100, type, GetIsPaired(deviceInfo.Properties));
+            RecordWatcherMetadata(address, deviceInfo.Name, type, deviceInfo.Properties);
             RecordWatcherSignal(address, type, deviceInfo.Properties, classicRssiUpdated: false);
         }
 
@@ -568,11 +568,20 @@ namespace UnlockServer.Services
 
             if (addressUpdated || update.Properties.ContainsKey(IsConnectedProperty))
                 SetWatcherConnection(address, type, GetIsConnected(info.Properties));
+            if (addressUpdated || update.Properties.ContainsKey(IsPairedProperty))
+                RecordWatcherMetadata(address, info.Name, type, info.Properties);
 
             // Windows may send the observation time and RSSI in separate updates.
             if (update.Properties.ContainsKey(LastSeenProperty) || update.Properties.ContainsKey(SignalStrengthProperty))
                 RecordWatcherSignal(address, type, info.Properties,
                     classicRssiUpdated: type == "Classic" && update.Properties.ContainsKey(SignalStrengthProperty));
+        }
+
+        private void RecordWatcherMetadata(string address, string name, string type, IReadOnlyDictionary<string, object> properties)
+        {
+            bool? paired = properties.TryGetValue(IsPairedProperty, out var value) && value is bool state
+                ? (bool?)state : null;
+            Upsert(address, name, -100, type, paired, fromWatcher: true);
         }
 
         private void RecordWatcherSignal(string address, string type, IReadOnlyDictionary<string, object> properties,
@@ -587,12 +596,12 @@ namespace UnlockServer.Services
                 // Added can replay a cached observation. Keep its original age.
                 var observedAt = lastSeen.LocalDateTime;
                 if (observedAt <= now)
-                    Upsert(address, null, rssi, type, false, observedAt);
+                    Upsert(address, null, rssi, type, null, observedAt);
             }
             else if (classicRssiUpdated)
             {
                 // Retain support for Classic drivers that only report RSSI updates.
-                Upsert(address, null, rssi, type, false, now);
+                Upsert(address, null, rssi, type, null, now);
             }
         }
 
@@ -871,30 +880,46 @@ namespace UnlockServer.Services
             RefreshConnectionState(address);
         }
 
-        private void Upsert(string address, string name, short rssi, string type, bool isPaired, DateTime observedAt = default)
+        private static void UpdatePairing(BluetoothDeviceModel device, string type, bool? paired, bool fromWatcher)
+        {
+            // An asynchronous paired-device enumeration may return after a newer watcher update.
+            if (!paired.HasValue) return;
+            if (type == "Classic")
+            {
+                if (fromWatcher || !device.ClassicPairing.HasValue)
+                    device.ClassicPairing = paired;
+            }
+            else if (fromWatcher || !device.BlePairing.HasValue)
+            {
+                device.BlePairing = paired;
+            }
+            device.IsPaired = device.ClassicPairing == true || device.BlePairing == true;
+        }
+
+        private void Upsert(string address, string name, short rssi, string type, bool? paired,
+            DateTime observedAt = default, bool fromWatcher = false)
         {
             var isNew = !_devices.ContainsKey(address);
             var isConnected = IsConnected(address);
             var timestamp = Stopwatch.GetTimestamp();
-            var device = _devices.AddOrUpdate(address,
-                new BluetoothDeviceModel
-                {
-                    Name = name ?? "",
-                    Address = address,
-                    Rssi = rssi,
-                    Type = type,
-                    IsPaired = isPaired,
-                    IsConnected = isConnected,
-                    LastSeen = observedAt,
-                    MetadataTimestamp = timestamp
-                },
+            var discovered = new BluetoothDeviceModel
+            {
+                Name = name ?? "",
+                Address = address,
+                Rssi = rssi,
+                Type = type,
+                IsConnected = isConnected,
+                LastSeen = observedAt,
+                MetadataTimestamp = timestamp
+            };
+            UpdatePairing(discovered, type, paired, fromWatcher);
+            var device = _devices.AddOrUpdate(address, discovered,
                 (_, previous) =>
                 {
                     var existing = previous.Copy();
                     if (!string.IsNullOrEmpty(name))
                         existing.Name = name;
-                    if (isPaired)
-                        existing.IsPaired = true;
+                    UpdatePairing(existing, type, paired, fromWatcher);
                     if (observedAt > existing.LastSeen)
                     {
                         existing.Rssi = rssi;
@@ -911,7 +936,7 @@ namespace UnlockServer.Services
             if (isNew)
             {
                 DeviceDiscovered?.Invoke(this, device);
-                LogHelper.WriteLine($"发现设备: {device.DisplayName} [{address}] {rssi}dBm {(isPaired ? "(已配对)" : "")}");
+                LogHelper.WriteLine($"发现设备: {device.DisplayName} [{address}] {rssi}dBm {(device.IsPaired ? "(已配对)" : "")}");
             }
             else if (observedAt != DateTime.MinValue && device.LastSeen == observedAt)
             {
@@ -1110,11 +1135,6 @@ namespace UnlockServer.Services
             {
                 return false;
             }
-        }
-
-        private static bool GetIsPaired(IReadOnlyDictionary<string, object> props)
-        {
-            return GetBool(props, IsPairedProperty);
         }
 
         private static bool GetIsConnected(IReadOnlyDictionary<string, object> props)

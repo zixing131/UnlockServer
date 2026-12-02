@@ -355,8 +355,7 @@ namespace UnlockServer.ViewModels
                 existing.Type = device.Type;
                 existing.LastSeen = device.LastSeen;
                 existing.IsConnected = device.IsConnected;
-                if (device.IsPaired)
-                    existing.IsPaired = true;
+                existing.IsPaired = device.IsPaired;
             }
             else
             {

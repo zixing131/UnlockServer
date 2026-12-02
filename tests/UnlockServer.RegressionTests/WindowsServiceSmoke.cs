@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using Microsoft.Win32;
 using UnlockServer.Models;
 using UnlockServer.Services;
 using UnlockServer.ViewModels;
@@ -108,8 +109,8 @@ class WindowsServiceSmoke
         const string connected = "AA:11:22:33:44:54";
         const string expiredSignal = "AA:11:22:33:44:55";
         foreach (var address in new[] { expired, fresh, paired, connected })
-            Call(service, "Upsert", address, "Metadata only", (short)-100, "BLE", address == paired, DateTime.MinValue);
-        Call(service, "Upsert", expiredSignal, "Old signal", (short)-70, "BLE", false, DateTime.Now.AddMinutes(-1));
+            Call(service, "Upsert", address, "Metadata only", (short)-100, "BLE", address == paired, DateTime.MinValue, false);
+        Call(service, "Upsert", expiredSignal, "Old signal", (short)-70, "BLE", null, DateTime.Now.AddMinutes(-1), false);
         Call(service, "SetWatcherConnection", connected, "BLE", true);
 
         var timestamp = typeof(BluetoothDeviceModel).GetProperty("MetadataTimestamp", Private);
@@ -130,6 +131,101 @@ class WindowsServiceSmoke
         }
         Check(!service.GetDeviceByAddress(fresh).HasRecentSignal(DateTime.Now, 8),
             "metadata age cannot make a Bluetooth device eligible for unlock");
+    }
+
+    static void CheckPairingChanges(BluetoothService service)
+    {
+        const string address = "AA:11:22:33:44:57";
+        const string pairing = "System.Devices.Aep.IsPaired";
+        var properties = new Dictionary<string, object> { [pairing] = true };
+        Call(service, "RecordWatcherMetadata", address, "Paired test", "Classic", properties);
+        Call(service, "RecordWatcherMetadata", address, "Paired test", "BLE", properties);
+        using (var dialog = new DeviceListViewModel(0))
+        {
+            Call(dialog, "RefreshDeviceList");
+            Check(dialog.Devices.Single(device => device.Address == address).IsPaired,
+                "the device list initially shows the paired state");
+
+            properties[pairing] = false;
+            Call(service, "RecordWatcherMetadata", address, "Paired test", "BLE", properties);
+            Check(service.GetDeviceByAddress(address).IsPaired, "BLE unpairing keeps the Classic pairing");
+            Call(service, "RecordWatcherMetadata", address, "Paired test", "Classic", properties);
+            Call(service, "RecordPairedDevice", (int)Get(service, "_scanGeneration"), address, "Stale result", "BLE");
+            Call(dialog, "RefreshDeviceList");
+            var device = service.GetDeviceByAddress(address);
+            Check(!device.IsPaired && !dialog.Devices.Single(entry => entry.Address == address).IsPaired,
+                "unpairing clears the cache and the device list despite an older paired enumeration");
+
+            var timestamp = typeof(BluetoothDeviceModel).GetProperty("MetadataTimestamp", Private);
+            timestamp.SetValue(device, Stopwatch.GetTimestamp() - 60 * Stopwatch.Frequency);
+            Call(service, "CleanupTimer_Elapsed", null, null);
+            Call(dialog, "RefreshDeviceList");
+            Check(dialog.Devices.All(entry => entry.Address != address), "unpaired devices can expire normally");
+        }
+    }
+
+    static void CheckProviderUpdateComparison()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-UpdateTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var packaged = Path.Combine(root, "packaged.bin");
+            var installed = Path.Combine(root, "installed.bin");
+            var compare = typeof(UnlockServer.LocalUnlock).GetMethod("ShouldUpdateProvider", BindingFlags.Static | BindingFlags.NonPublic);
+            var paths = new object[] { packaged, installed };
+            Check(!(bool)compare.Invoke(null, paths), "a missing package cannot replace a component");
+            File.WriteAllText(packaged, "new bundle");
+            Check((bool)compare.Invoke(null, paths), "a missing installed component needs a copy");
+            File.WriteAllText(installed, "old bundle");
+            var stamp = DateTime.UtcNow.AddHours(-2);
+            File.SetLastWriteTimeUtc(packaged, stamp);
+            File.SetLastWriteTimeUtc(installed, stamp);
+            Check((bool)compare.Invoke(null, paths), "different component bytes require an update at the same timestamp");
+            File.Copy(packaged, installed, true);
+            File.SetLastWriteTimeUtc(installed, stamp.AddHours(1));
+            Check(!(bool)compare.Invoke(null, paths), "identical components skip copying despite different timestamps");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    static void CheckUninstallCleanup()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-UninstallTest-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "synthetic.bin");
+        var type = typeof(UnlockServer.LocalUnlock);
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var deleteFile = type.GetMethod("TryDeleteFile", flags);
+        Check((bool)deleteFile.Invoke(null, new object[] { path }), "uninstall cleanup tolerates an absent directory");
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(path, "test data");
+            using (var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Check(!(bool)deleteFile.Invoke(null, new object[] { path }) && File.Exists(path),
+                    "a locked uninstall artifact reports failure instead of success");
+            }
+            Check((bool)deleteFile.Invoke(null, new object[] { path }) && !File.Exists(path),
+                "uninstall cleanup can be retried after the file handle closes");
+        }
+        finally { Directory.Delete(root, true); }
+
+        var subkey = @"Software\UnlockServer-UninstallTest-" + Guid.NewGuid().ToString("N");
+        var deleteRegistryTree = type.GetMethod("TryDeleteRegistryTree", flags);
+        var args = new object[] { RegistryHive.CurrentUser, subkey };
+        using (var currentUser = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+        {
+            try
+            {
+                using (currentUser.CreateSubKey(subkey + @"\child")) { }
+                Check((bool)deleteRegistryTree.Invoke(null, args) && (bool)deleteRegistryTree.Invoke(null, args),
+                    "uninstall registry cleanup removes the tree and succeeds on retry");
+                using (var key = currentUser.OpenSubKey(subkey))
+                    Check(key == null, "the temporary registration tree is absent after cleanup");
+            }
+            finally { currentUser.DeleteSubKeyTree(subkey, false); }
+        }
     }
 
     static void CheckManualBinding(BluetoothService service, string classic)
@@ -215,6 +311,8 @@ class WindowsServiceSmoke
         try
         {
             CheckLogging();
+            CheckProviderUpdateComparison();
+            CheckUninstallCleanup();
             CheckClickFeedbackSharing();
             CheckRequestProcessIsolation();
             // 只读核验真实 Windows 会话查询，不修改会话或登录状态。
@@ -240,7 +338,7 @@ class WindowsServiceSmoke
             const string signalKey = "System.Devices.Aep.SignalStrength";
             const string seenKey = "System.Devices.Aep.Bluetooth.LastSeenTime";
             var signal = new Dictionary<string, object> { [signalKey] = -50 };
-            Call(service, "Upsert", Address, "Watch", (short)-100, "BLE", true, DateTime.MinValue);
+            Call(service, "Upsert", Address, "Watch", (short)-100, "BLE", true, DateTime.MinValue, false);
             Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
             Check(service.GetDeviceByAddress(Address).LastSeen == DateTime.MinValue,
                 "cached RSSI alone never makes a BLE device present");
@@ -258,10 +356,10 @@ class WindowsServiceSmoke
             var before = service.GetDeviceByAddress(Address);
             Check(before.LastSeen == newObservation.LocalDateTime && before.HasRecentSignal(DateTime.Now, 8),
                 "a new BLE observation refreshes presence even when RSSI stays unchanged");
-            Call(service, "Upsert", Address, null, (short)-75, "BLE", false, DateTime.Now);
+            Call(service, "Upsert", Address, null, (short)-75, "BLE", null, DateTime.Now, false);
             Check(before.Rssi == -50 && service.GetDeviceByAddress(Address).Rssi == -75, "published cache snapshots are immutable");
             var seen = service.GetDeviceByAddress(Address).LastSeen;
-            Call(service, "Upsert", Address, "Cached metadata", (short)-100, "BLE", true, DateTime.MinValue);
+            Call(service, "Upsert", Address, "Cached metadata", (short)-100, "BLE", true, DateTime.MinValue, false);
             Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
             Check(service.GetDeviceByAddress(Address).LastSeen == seen && service.GetDeviceByAddress(Address).Rssi == -75,
                 "metadata and older watcher signals cannot overwrite a newer advertisement");
@@ -285,6 +383,7 @@ class WindowsServiceSmoke
             Check(service.GetDeviceByAddress(Address).Type == "Classic", "manual type agrees with cached type");
             CheckManualBinding(service, phone);
             CheckBluetoothCacheCleanup(service);
+            CheckPairingChanges(service);
 
             Set(service, "_lastAdvertisement", DateTime.Now.AddMinutes(-2));
             Set(service, "_startedAt", DateTime.Now.AddMinutes(-3));
