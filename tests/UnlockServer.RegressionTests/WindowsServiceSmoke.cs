@@ -107,9 +107,36 @@ class WindowsServiceSmoke
             Set(service, "_lastAdvRestart", DateTime.Now.AddMinutes(-2));
             Call(service, "RestartAdvertisementWatcher", "retry smoke");
             Check((DateTime.Now - (DateTime)Get(service, "_lastAdvRestart")).TotalSeconds < 5, "recovery retries instead of permanently giving up");
-            Call(service, "SetConnected", Address, true);
+            Call(service, "SetWatcherConnection", Address, "BLE", true);
+            Call(service, "SetWatcherConnection", Address, "Classic", true);
+            Call(service, "SetWatcherConnection", Address, "BLE", false);
+            Check(service.IsAddressConnected(Address), "removing BLE endpoint preserves a live Classic connection");
+            Call(service, "ClearWatcherConnections", "Classic");
+            Check(!service.IsAddressConnected(Address) && !service.GetDeviceByAddress(Address).IsConnected,
+                "clearing the last watcher drops the cached connection");
+            Check(service.GetDeviceByAddress(Address).LastSeen == seen, "connection changes do not refresh RSSI age");
+
+            var generation = (int)Get(service, "_scanGeneration");
+            Set(service, "_pinnedAttachGeneration", generation);
+            service.PinAddress(Address);
+            Check((bool)Get(service, "_attachPinnedAgain"), "binding during an in-flight attach schedules another pass");
+
+            Call(service, "SetWatcherConnection", Address, "BLE", true);
+            Set(service, "_holdUntil", DateTime.Now.AddSeconds(4));
             service.StopScan();
             Check(!service.GetDeviceByAddress(Address).IsConnected && !service.IsAddressConnected(Address), "stop clears cached connection state");
+            Check(!service.IsRefreshing, "stop clears scan recovery grace");
+
+            // Simulate a stop/start while paired-device discovery from the old scan is in flight.
+            var nextGeneration = (int)Get(service, "_scanGeneration");
+            Set(service, "<IsScanning>k__BackingField", true);
+            Set(service, "_pinnedAttachGeneration", nextGeneration);
+            Call(service, "RecordPairedDevice", generation, phone, "Stale enumeration", "Classic");
+            Call(service, "CompletePinnedAttach", generation);
+            Check(service.GetDeviceByAddress(phone).Name != "Stale enumeration",
+                "a stopped scan cannot publish paired devices into a newer scan");
+            Check((int)Get(service, "_pinnedAttachGeneration") == nextGeneration,
+                "an old attach cannot clear the new scan's in-flight attach");
             Console.WriteLine("Windows service smoke passed; real Bluetooth reception still needs hardware testing.");
         }
         finally { service.Dispose(); }
