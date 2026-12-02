@@ -15,7 +15,8 @@ namespace UnlockServer.Models
             return new BluetoothDeviceModel
             {
                 Name = Name, Address = Address, Rssi = Rssi, Type = Type,
-                IsPaired = IsPaired, IsConnected = IsConnected, LastSeen = LastSeen
+                IsPaired = IsPaired, IsConnected = IsConnected, LastSeen = LastSeen,
+                MetadataTimestamp = MetadataTimestamp
             };
         }
 
@@ -106,6 +107,8 @@ namespace UnlockServer.Models
             get => _lastSeen;
             set => SetProperty(ref _lastSeen, value);
         }
+
+        internal long MetadataTimestamp { get; set; }
 
         public bool HasRecentSignal(DateTime now, int timeoutSeconds)
         {

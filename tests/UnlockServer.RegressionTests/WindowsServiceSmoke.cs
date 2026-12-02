@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using UnlockServer.Models;
@@ -97,6 +98,61 @@ class WindowsServiceSmoke
                 "a finished click request can be claimed once");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    static void CheckBluetoothCacheCleanup(BluetoothService service)
+    {
+        const string expired = "AA:11:22:33:44:51";
+        const string fresh = "AA:11:22:33:44:52";
+        const string paired = "AA:11:22:33:44:53";
+        const string connected = "AA:11:22:33:44:54";
+        const string expiredSignal = "AA:11:22:33:44:55";
+        foreach (var address in new[] { expired, fresh, paired, connected })
+            Call(service, "Upsert", address, "Metadata only", (short)-100, "BLE", address == paired, DateTime.MinValue);
+        Call(service, "Upsert", expiredSignal, "Old signal", (short)-70, "BLE", false, DateTime.Now.AddMinutes(-1));
+        Call(service, "SetWatcherConnection", connected, "BLE", true);
+
+        var timestamp = typeof(BluetoothDeviceModel).GetProperty("MetadataTimestamp", Private);
+        var old = Stopwatch.GetTimestamp() - 60 * Stopwatch.Frequency;
+        foreach (var address in new[] { expired, paired, connected })
+            timestamp.SetValue(service.GetDeviceByAddress(address), old);
+
+        Call(service, "CleanupTimer_Elapsed", null, null);
+        using (var dialog = new DeviceListViewModel(0))
+        {
+            Call(dialog, "RefreshDeviceList");
+            Check(dialog.Devices.All(device => device.Address != expired && device.Address != expiredSignal),
+                "expired metadata-only and signal entries both disappear from the device list");
+            Check(dialog.Devices.Any(device => device.Address == fresh) &&
+                dialog.Devices.Any(device => device.Address == paired) &&
+                dialog.Devices.Any(device => device.Address == connected),
+                "fresh metadata and paired or connected devices survive cleanup");
+        }
+        Check(!service.GetDeviceByAddress(fresh).HasRecentSignal(DateTime.Now, 8),
+            "metadata age cannot make a Bluetooth device eligible for unlock");
+    }
+
+    static void CheckManualBinding(BluetoothService service, string classic)
+    {
+        const string unknown = "AA:11:22:33:44:56";
+        using (var dialog = new DeviceListViewModel(0))
+        {
+            int selectedType = 0;
+            dialog.OnDeviceSelected += (_, selection) => selectedType = selection.BluetoothType;
+            dialog.SearchText = "Unrelated search";
+            dialog.ManualAddress = classic;
+            dialog.UseManualAddressCommand.Execute(null);
+            Check(selectedType == 1 && service.GetDeviceByAddress(classic).Type == "Classic",
+                "manual binding with All and an unrelated search keeps the known Classic type");
+            Check(service.AddManualDevice(unknown, type: 0) == null && service.GetDeviceByAddress(unknown) == null,
+                "manual binding with All leaves unrecognized device types unassigned");
+
+            dialog.BluetoothType = 2;
+            dialog.ManualAddress = unknown;
+            dialog.UseManualAddressCommand.Execute(null);
+            Check(selectedType == 2 && service.GetDeviceByAddress(unknown).Type == "BLE",
+                "explicit BLE selection binds a previously unknown address");
+        }
     }
 
     static bool RequestInTestSession(string directory, Action pulse, Action<int> delay)
@@ -227,6 +283,8 @@ class WindowsServiceSmoke
                 "Classic RSSI updates work without a timestamp and replace older stronger readings");
             service.AddManualDevice(Address, type: 1);
             Check(service.GetDeviceByAddress(Address).Type == "Classic", "manual type agrees with cached type");
+            CheckManualBinding(service, phone);
+            CheckBluetoothCacheCleanup(service);
 
             Set(service, "_lastAdvertisement", DateTime.Now.AddMinutes(-2));
             Set(service, "_startedAt", DateTime.Now.AddMinutes(-3));

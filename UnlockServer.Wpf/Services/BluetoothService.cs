@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -342,21 +343,29 @@ namespace UnlockServer.Services
             var normalized = BluetoothDiscover.NormalizeAddress(address);
             if (string.IsNullOrEmpty(normalized)) return null;
 
+            var selectedType = type ?? _bluetoothType;
+            if (selectedType == 0)
+                return GetDeviceByAddress(normalized);
+
+            var deviceType = selectedType == 1 ? "Classic" : "BLE";
+            var timestamp = Stopwatch.GetTimestamp();
             var device = new BluetoothDeviceModel
             {
                 Name = string.IsNullOrEmpty(name) ? "手动添加" : name,
                 Address = normalized,
                 Rssi = -100,
-                Type = (type ?? _bluetoothType) == 1 ? "Classic" : "BLE",
+                Type = deviceType,
                 IsPaired = false,
-                LastSeen = DateTime.MinValue
+                LastSeen = DateTime.MinValue,
+                MetadataTimestamp = timestamp
             };
 
             device = _devices.AddOrUpdate(normalized, device, (_, existing) =>
             {
                 var copy = existing.Copy();
                 if (!string.IsNullOrEmpty(name)) copy.Name = name;
-                if (type.HasValue) copy.Type = type == 1 ? "Classic" : "BLE";
+                if (type.HasValue) copy.Type = deviceType;
+                copy.MetadataTimestamp = timestamp;
                 return copy;
             });
 
@@ -540,10 +549,10 @@ namespace UnlockServer.Services
             if (string.IsNullOrEmpty(address)) return;
             NoteWatcherActivity();
 
-            Upsert(address, deviceInfo.Name, -100, type, GetIsPaired(deviceInfo.Properties));
-            RecordWatcherSignal(address, type, deviceInfo.Properties, classicRssiUpdated: false);
             if (deviceInfo.Properties.ContainsKey(IsConnectedProperty))
                 SetWatcherConnection(address, type, GetIsConnected(deviceInfo.Properties));
+            Upsert(address, deviceInfo.Name, -100, type, GetIsPaired(deviceInfo.Properties));
+            RecordWatcherSignal(address, type, deviceInfo.Properties, classicRssiUpdated: false);
         }
 
         private void OnWatcherUpdated(DeviceInformation info, DeviceInformationUpdate update, string type)
@@ -866,6 +875,7 @@ namespace UnlockServer.Services
         {
             var isNew = !_devices.ContainsKey(address);
             var isConnected = IsConnected(address);
+            var timestamp = Stopwatch.GetTimestamp();
             var device = _devices.AddOrUpdate(address,
                 new BluetoothDeviceModel
                 {
@@ -875,7 +885,8 @@ namespace UnlockServer.Services
                     Type = type,
                     IsPaired = isPaired,
                     IsConnected = isConnected,
-                    LastSeen = observedAt
+                    LastSeen = observedAt,
+                    MetadataTimestamp = timestamp
                 },
                 (_, previous) =>
                 {
@@ -893,6 +904,7 @@ namespace UnlockServer.Services
                     else if (existing.LastSeen == DateTime.MinValue)
                         existing.Type = type;
                     existing.IsConnected = isConnected;
+                    existing.MetadataTimestamp = timestamp;
                     return existing;
                 });
 
@@ -987,14 +999,16 @@ namespace UnlockServer.Services
         private void CleanupTimer_Elapsed(object sender, System.Timers.ElapsedEventArgs e)
         {
             if (!IsScanning) return;
-            var now = DateTime.Now;
+            var signalCutoff = DateTime.Now.AddSeconds(-DeviceTimeoutSeconds);
+            var metadataCutoff = Stopwatch.GetTimestamp() - DeviceTimeoutSeconds * Stopwatch.Frequency;
             var timeoutDevices = _devices
                 .Where(kv =>
                     !kv.Value.IsPaired &&
                     !kv.Value.IsConnected &&
                     !IsPinned(kv.Key) &&
-                    kv.Value.LastSeen != DateTime.MinValue &&
-                    (now - kv.Value.LastSeen).TotalSeconds > DeviceTimeoutSeconds)
+                    (kv.Value.LastSeen == DateTime.MinValue
+                        ? kv.Value.MetadataTimestamp < metadataCutoff
+                        : kv.Value.LastSeen < signalCutoff))
                 .ToList();
 
             foreach (var entry in timeoutDevices)
