@@ -60,6 +60,44 @@ class WindowsServiceSmoke
         finally { Directory.Delete(root, true); }
     }
 
+    static void CheckClickFeedbackSharing()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-ClickTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var type = typeof(BluetoothService).Assembly.GetType("UnlockServer.SessionUnlockChannel", true);
+            var channel = Activator.CreateInstance(type, root, 7u);
+            var write = type.GetMethod("WriteClickHint");
+            var consume = type.GetMethod("ConsumeClick");
+            var pathFor = type.GetMethod("PathFor");
+            var path = (string)pathFor.Invoke(channel, new object[] { "hint" });
+            var clickPath = (string)pathFor.Invoke(channel, new object[] { "now" });
+            var click = Guid.NewGuid();
+            var waiting = $"waiting|1000|{click:B}";
+            File.WriteAllText(path, waiting);
+
+            using (var providerWriter = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read))
+            {
+                Check(!(bool)write.Invoke(channel, new object[] { click, "fail" }),
+                    "native and managed feedback writers cannot overlap on Windows");
+            }
+            Check(File.ReadAllText(path) == waiting && (bool)write.Invoke(channel, new object[] { click, "away" }) &&
+                File.ReadAllText(path) == "away", "current feedback can be published after write access is restored");
+
+            File.WriteAllText(clickPath, $"{DateTime.UtcNow.Ticks}|{click:B}");
+            var claim = new object[] { Guid.Empty, null };
+            using (var providerWriter = new FileStream(clickPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            {
+                Check(!(bool)consume.Invoke(channel, claim) && File.Exists(clickPath),
+                    "an open click writer keeps its request pending on Windows");
+            }
+            Check((bool)consume.Invoke(channel, claim) && (Guid)claim[0] == click && !File.Exists(clickPath),
+                "a finished click request can be claimed once");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [STAThread]
     static void Main()
     {
@@ -67,6 +105,7 @@ class WindowsServiceSmoke
         try
         {
             CheckLogging();
+            CheckClickFeedbackSharing();
             // 只读核验真实 Windows 会话查询，不修改会话或登录状态。
             var wan = typeof(BluetoothService).Assembly.GetType("UnlockServer.WanClient");
             var query = wan.GetMethod("QuerySessionLocked", BindingFlags.Static | BindingFlags.NonPublic);

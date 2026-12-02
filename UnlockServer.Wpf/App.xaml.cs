@@ -30,6 +30,8 @@ namespace UnlockServer
 
             if (!createdNew)
             {
+                _mutex.Dispose();
+                _mutex = null;
                 MessageBox.Show("程序已经在运行中！", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
                 Current.Shutdown();
                 return;

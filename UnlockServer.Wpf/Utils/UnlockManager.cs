@@ -273,8 +273,8 @@ namespace UnlockServer
                 if (enabled.Count == 0)
                 {
                     DismissPending();
-                    if (LocalUnlock.ConsumeUnlockNow(out var emptySession))
-                        LocalUnlock.WriteUnlockHint("away", emptySession);
+                    if (LocalUnlock.ConsumeUnlockNow(out var emptySession, out var unboundClick))
+                        LocalUnlock.WriteUnlockHint("away", emptySession, unboundClick);
                     return;
                 }
                 bool islocked = (sessionSwitchClass != null && sessionSwitchClass.IsLocked)
@@ -357,9 +357,9 @@ namespace UnlockServer
                 if (_unlockTestRunning)
                     return;
 
-                if (LocalUnlock.ConsumeUnlockNow(out var targetSession))
+                if (LocalUnlock.ConsumeUnlockNow(out var targetSession, out var clickId))
                 {
-                    HandleClickUnlock(targetSession, freshInRange);
+                    HandleClickUnlock(targetSession, clickId, freshInRange);
                     return;
                 }
 
@@ -523,13 +523,13 @@ namespace UnlockServer
             return rssi >= rssiyuzhi + half;
         }
 
-        private void HandleClickUnlock(uint targetSession, bool deviceHere)
+        private void HandleClickUnlock(uint targetSession, Guid clickId, bool deviceHere)
         {
             // 点击来自物理控制台锁屏，与后台所在 RDP 会话是否锁定无关。
             if (!deviceHere)
             {
                 LogHelper.WriteLine("点击解锁：设备不在旁边");
-                LocalUnlock.WriteUnlockHint("away", targetSession);
+                LocalUnlock.WriteUnlockHint("away", targetSession, clickId);
                 return;
             }
 
@@ -541,13 +541,15 @@ namespace UnlockServer
                 sessionSwitchClass.dounlocking = true;
                 sessionSwitchClass.isLockBySoft = false;
             }
-            if (!DoUnlock(targetSession))
+            if (DoUnlock(targetSession))
             {
-                if (sessionSwitchClass != null)
-                    sessionSwitchClass.dounlocking = false;
-                LogHelper.WriteLine("点击解锁失败");
-                LocalUnlock.WriteUnlockHint("fail", targetSession);
+                LocalUnlock.WriteUnlockHint("", targetSession, clickId);
+                return;
             }
+            if (sessionSwitchClass != null)
+                sessionSwitchClass.dounlocking = false;
+            LogHelper.WriteLine("点击解锁失败");
+            LocalUnlock.WriteUnlockHint("fail", targetSession, clickId);
         }
 
         private void HandleUserUnlockAfterSoftwareLock()

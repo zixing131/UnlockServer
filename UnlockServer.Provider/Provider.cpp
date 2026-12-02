@@ -222,7 +222,7 @@ static bool GetWarnRemain(int* seconds)
     if (sscanf_s(raw, "%llu", &ticks) != 1 || ticks == 0) return false;
     unsigned long long nowTicks = NowDotNetTicks();
     if (nowTicks >= ticks) return false;
-    *seconds = (int)((ticks - nowTicks) / 10000000ULL);
+    *seconds = (int)((ticks - nowTicks - 1) / 10000000ULL + 1);
     return *seconds > 0;
 }
 
@@ -346,9 +346,10 @@ static void PulseUnlock()
     CloseHandle(h);
 }
 
-static bool WriteTextFile(const wchar_t* path, const char* text)
+static bool WriteTextFile(const wchar_t* path, const char* text,
+    DWORD sharing = FILE_SHARE_READ | FILE_SHARE_WRITE)
 {
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, sharing,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
@@ -356,6 +357,18 @@ static bool WriteTextFile(const wchar_t* path, const char* text)
     bool ok = WriteFile(h, text, size, &written, nullptr) && written == size;
     CloseHandle(h);
     return ok;
+}
+
+static bool WriteClickHint(const char* hint)
+{
+    // Match the managed writer's exclusive write access to the pending hint.
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        if (WriteTextFile(Paths().hint.c_str(), hint, FILE_SHARE_READ)) return true;
+        if (GetLastError() != ERROR_SHARING_VIOLATION) return false;
+        Sleep(10);
+    }
+    return false;
 }
 
 static void WriteResult(unsigned long long token, const char* status)
@@ -369,7 +382,7 @@ static void WriteResult(unsigned long long token, const char* status)
 
 static int HintCode()
 {
-    char raw[32] = {};
+    char raw[96] = {};
     if (!ReadUtf8File(Paths().hint.c_str(), raw, sizeof(raw))) return 0;
     if (strcmp(raw, "away") == 0) return 1;
     if (strcmp(raw, "fail") == 0) return 2;
@@ -380,7 +393,8 @@ static int HintCode()
     if (strncmp(raw, prefix, prefixLength) == 0)
     {
         ULONGLONG started = 0;
-        auto end = raw + strlen(raw);
+        auto end = strchr(raw + prefixLength, '|');
+        if (!end) end = raw + strlen(raw);
         auto parsed = std::from_chars(raw + prefixLength, end, started);
         if (parsed.ec != std::errc() || parsed.ptr != end) return 0;
         const auto now = GetTickCount64();
@@ -405,14 +419,18 @@ static bool WriteNowFile()
 {
     // 只有物理控制台上的点击才向后台申请；不在远程锁屏触发本机蓝牙登录。
     if (CurrentSessionId() != WTSGetActiveConsoleSessionId()) return false;
-    char line[32] = {};
-    sprintf_s(line, "%llu", NowDotNetTicks());
-    char waiting[32] = {};
-    sprintf_s(waiting, "waiting|%llu", GetTickCount64());
-    WriteTextFile(Paths().hint.c_str(), waiting);
+    GUID click;
+    wchar_t clickId[39] = {};
+    if (FAILED(CoCreateGuid(&click)) || !StringFromGUID2(click, clickId, ARRAYSIZE(clickId)))
+        return false;
+    char line[96] = {};
+    sprintf_s(line, "%llu|%ls", NowDotNetTicks(), clickId);
+    char waiting[96] = {};
+    sprintf_s(waiting, "waiting|%llu|%ls", GetTickCount64(), clickId);
+    if (!WriteClickHint(waiting)) return false;
     if (!WriteTextFile(Paths().now.c_str(), line))
     {
-        WriteTextFile(Paths().hint.c_str(), "fail");
+        WriteClickHint("fail");
         return false;
     }
     PulseUnlock();
@@ -777,7 +795,8 @@ public:
         {
             bool requested = WriteNowFile();
             ProvLog(requested ? "user requested console click unlock" : "click unlock rejected: not console or write failed");
-            SetStatusText(L"蓝牙解锁", requested ? L"正在确认设备" : L"请在本机锁屏上使用蓝牙解锁，并确认组件已正确安装");
+            if (requested) RefreshWarnUi();
+            else SetStatusText(L"蓝牙解锁", L"请在本机锁屏上使用蓝牙解锁，并确认组件已正确安装");
             return S_OK;
         }
         if (fid != FID_CANCEL) return E_NOTIMPL;
@@ -866,7 +885,6 @@ public:
         _requestToken = 0;
         if (status != 0)
         {
-            WriteTextFile(Paths().hint.c_str(), "fail");
             SHStrDupW(L"Windows 拒绝登录，请检查保存的账号密码。", ppsz);
             *icon = CPSI_ERROR;
             ProvLog("ReportResult: logon failed");

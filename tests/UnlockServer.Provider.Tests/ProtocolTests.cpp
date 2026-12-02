@@ -15,6 +15,7 @@ static bool failWorkerStart = false;
 static LONG failWorkerWait = 0;
 static LONG mouseDowns = 0;
 static ULONGLONG testUptime = 0;
+static ULONGLONG testFileTime = 0;
 static int workerStarts = 0;
 static HANDLE testWorker = nullptr;
 static std::wstring Redirect(const wchar_t* path)
@@ -74,6 +75,18 @@ static UINT TestSendInput(UINT count, LPINPUT input, int)
 }
 static DWORD TestConsoleId() { return testConsole; }
 static ULONGLONG TestTickCount64() { return testUptime ? testUptime : GetTickCount64(); }
+static void TestSystemTimeAsFileTime(FILETIME* time)
+{
+    if (!testFileTime)
+    {
+        GetSystemTimeAsFileTime(time);
+        return;
+    }
+    ULARGE_INTEGER ticks;
+    ticks.QuadPart = testFileTime;
+    time->dwLowDateTime = ticks.LowPart;
+    time->dwHighDateTime = ticks.HighPart;
+}
 static HRESULT TestKnownFolderPath(REFKNOWNFOLDERID folder, DWORD, HANDLE, PWSTR* path)
 {
     return IsEqualGUID(folder, FOLDERID_ProgramData) ? SHStrDupW(testRoot.c_str(), path) : E_INVALIDARG;
@@ -90,9 +103,11 @@ static HRESULT TestKnownFolderPath(REFKNOWNFOLDERID folder, DWORD, HANDLE, PWSTR
 #define SendInput TestSendInput
 #define WTSGetActiveConsoleSessionId TestConsoleId
 #define GetTickCount64 TestTickCount64
+#define GetSystemTimeAsFileTime TestSystemTimeAsFileTime
 #define SHGetKnownFolderPath TestKnownFolderPath
 #include "../../UnlockServer.Provider/Provider.cpp"
 #undef GetTickCount64
+#undef GetSystemTimeAsFileTime
 
 static void Check(bool condition, const char* message)
 {
@@ -116,18 +131,38 @@ static void CheckClickRetryTimeout()
     testConsole = CurrentSessionId();
     testUptime = 10000;
     Check(WriteNowFile() && HintCode() == 3, "first click records its own waiting start");
+    auto first = Read(Paths().hint);
     testUptime = 34000;
-    Check(WriteNowFile() && Read(Paths().hint) == "waiting|34000", "retry replaces the previous waiting start");
+    Check(WriteNowFile(), "retry publishes a second click");
+    auto retry = Read(Paths().hint);
+    auto click = Read(Paths().now);
+    auto separator = click.find('|');
+    Check(retry.find("waiting|34000|{") == 0 && retry != first && separator != std::string::npos &&
+        retry == "waiting|34000|" + click.substr(separator + 1),
+        "retry has a new identifier shared by its request and waiting state");
     testUptime = 35000;
     Check(HintCode() == 3, "first click deadline does not expire the retry");
     testUptime = 58999;
     Check(HintCode() == 3, "retry stays waiting for its full timeout");
     testUptime = 59000;
-    Check(HintCode() == 4 && Read(Paths().hint) == "waiting|34000",
+    Check(HintCode() == 4 && Read(Paths().hint) == retry,
         "retry times out at its own deadline without rewriting the hint file");
     testUptime = 0;
     DeleteFileW(Paths().hint.c_str());
     DeleteFileW(Paths().now.c_str());
+}
+
+static void CheckCountdownLastSecond()
+{
+    testFileTime = 100000000;
+    const auto expiry = std::to_string(NowDotNetTicks() + 9000000);
+    Check(WriteTextFile(Paths().warning.c_str(), expiry.c_str()), "write isolated subsecond countdown");
+    int seconds = 0;
+    Check(GetWarnRemain(&seconds) && seconds == 1, "countdown remains visible during its final second");
+    testFileTime += 9000000;
+    Check(!GetWarnRemain(&seconds) && seconds == 0, "countdown disappears at expiry");
+    testFileTime = 0;
+    DeleteFileW(Paths().warning.c_str());
 }
 
 static void SaveDummyCredential(const char* username = "ProtocolTestUser")
@@ -356,6 +391,7 @@ int wmain(int argc, wchar_t** argv)
         testConsole = CurrentSessionId() + 10;
         Check(!WriteNowFile() && Read(Paths().now).empty(), "remote lock screen cannot request console login");
         CheckClickRetryTimeout();
+        CheckCountdownLastSecond();
 
         auto* cred = new UnlockCredential();
         cred->RuntimeClassInitialize(CPUS_LOGON);
@@ -380,8 +416,14 @@ int wmain(int argc, wchar_t** argv)
         CoTaskMemFree(data.rgbSerialization);
         Check(Read(Paths().request).empty() && Read(Paths().result) == std::to_string(token) + "|submitted",
             "serialization consumes request but does not report authentication success");
+        Check(WriteNowFile(), "new click is recorded while the previous authentication finishes");
+        const auto newestHint = Read(Paths().hint);
         cred->ReportResult((NTSTATUS)0xC000006D, 0, &text, &icon);
         Check(Read(Paths().result) == std::to_string(token) + "|fail", "failed authentication acknowledges original token");
+        Check(Read(Paths().hint) == newestHint && HintCode() == 3,
+            "late native authentication failure preserves the newer click's waiting state");
+        DeleteFileW(Paths().hint.c_str());
+        DeleteFileW(Paths().now.c_str());
         if (text) CoTaskMemFree(text);
         token = NowDotNetTicks(); Request(token);
         cred->GetSerialization(&response, &data, &text, &icon);

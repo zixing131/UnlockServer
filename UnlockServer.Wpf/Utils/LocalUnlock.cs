@@ -178,9 +178,9 @@ namespace UnlockServer
             {
                 Directory.CreateDirectory(DataDir);
                 var expiry = DateTime.UtcNow.AddSeconds(seconds > 0 ? seconds : 1).Ticks;
-                File.WriteAllText(WarnPath, expiry.ToString(), Encoding.ASCII);
                 TryDeleteFile(CancelPath);
-                TryDeleteFile(HintPath);
+                Channel(WanClient.CurrentSessionId).ClearFinishedClickHint();
+                File.WriteAllText(WarnPath, expiry.ToString(), Encoding.ASCII);
                 Pulse();
             }
             catch (Exception ex)
@@ -205,20 +205,20 @@ namespace UnlockServer
             return true;
         }
 
-        public static bool ConsumeUnlockNow(out uint sessionId)
+        public static bool ConsumeUnlockNow(out uint sessionId, out Guid clickId)
         {
             // 只接收当前物理控制台上的点击；远程会话不能借本机蓝牙发起登录。
             sessionId = WanClient.WTSGetActiveConsoleSessionId();
-            return sessionId != uint.MaxValue && Channel(sessionId).ConsumeClick(DateTime.UtcNow);
+            clickId = Guid.Empty;
+            return sessionId != uint.MaxValue && Channel(sessionId).ConsumeClick(out clickId);
         }
 
-        public static void WriteUnlockHint(string code, uint? sessionId = null)
+        public static void WriteUnlockHint(string code, uint sessionId, Guid clickId)
         {
             try
             {
-                Directory.CreateDirectory(DataDir);
-                File.WriteAllText(Channel(sessionId ?? WanClient.CurrentSessionId).PathFor("hint"), code ?? "", Encoding.ASCII);
-                Pulse();
+                if (Channel(sessionId).WriteClickHint(clickId, code))
+                    Pulse();
             }
             catch (Exception ex)
             {
@@ -228,10 +228,8 @@ namespace UnlockServer
 
         public static void ClearUnlockHint()
         {
-            if (!File.Exists(HintPath))
-                return;
-            TryDeleteFile(HintPath);
-            Pulse();
+            if (Channel(WanClient.CurrentSessionId).ClearFinishedClickHint())
+                Pulse();
         }
 
         public static bool RequestUnlock(uint? targetSessionId = null)
@@ -350,9 +348,12 @@ namespace UnlockServer
                     {
                         var parts = Path.GetFileName(file).Split('.');
                         var kind = parts[parts.Length - 1];
+                        bool claimedClick = kind.StartsWith("now-", StringComparison.Ordinal) &&
+                            Guid.TryParseExact(kind.Substring(4), "N", out _);
                         uint session;
                         if ((parts.Length == 2 || (parts.Length == 3 && uint.TryParse(parts[1], out session))) &&
-                            (kind == "req" || kind == "result" || kind == "now" || kind == "warn" || kind == "cancel" || kind == "hint"))
+                            (claimedClick || kind == "req" || kind == "result" || kind == "now" ||
+                                kind == "warn" || kind == "cancel" || kind == "hint"))
                             TryDeleteFile(file);
                     }
                 }

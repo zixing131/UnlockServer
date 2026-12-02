@@ -34,6 +34,8 @@ class Program
         LocalUnlock.UnlockResult = true;
         LocalUnlock.Requests = 0;
         LocalUnlock.Hint = null;
+        LocalUnlock.ClickId = Guid.NewGuid();
+        LocalUnlock.HintClickId = null;
         LocalUnlock.RequestedSession = LocalUnlock.HintSession = null;
     }
     static UnlockManager Manager()
@@ -212,7 +214,8 @@ class Program
             var manager = Manager(); Nearby();
             LocalUnlock.Available = LocalUnlock.ClickUnlock = true; LocalUnlock.UnlockResult = false;
             Tick(manager);
-            Assert(LocalUnlock.Hint == "fail" && LocalUnlock.HintSession == LocalUnlock.ClickSession && WanClient.Unlocks == 0,
+            Assert(LocalUnlock.Hint == "fail" && LocalUnlock.HintSession == LocalUnlock.ClickSession &&
+                LocalUnlock.HintClickId == LocalUnlock.ClickId && WanClient.Unlocks == 0,
                 "failed console request was hidden or sent to remote service");
             Tick(manager);
             Assert(LocalUnlock.Hint == "fail", "fresh RSSI erased failure feedback");
@@ -236,14 +239,44 @@ class Program
             {
                 var now = DateTime.UtcNow;
                 File.WriteAllText(remote.PathFor("now"), now.Ticks.ToString());
-                Assert(!console.ConsumeClick(now) && File.Exists(remote.PathFor("now")), "stole remote session click");
+                Assert(!console.ConsumeClick(out _, now) && File.Exists(remote.PathFor("now")), "stole remote session click");
                 File.WriteAllText(console.PathFor("now"), now.Ticks.ToString());
-                Assert(console.ConsumeClick(now) && !console.ConsumeClick(now), "click not consumed once");
+                Assert(console.ConsumeClick(out var legacy, now) && legacy == Guid.Empty, "legacy click was not accepted");
+                var current = Guid.NewGuid();
+                File.WriteAllText(console.PathFor("now"), $"{now.Ticks}|{current:B}");
+                Assert(console.ConsumeClick(out var click, now) && click == current &&
+                    !console.ConsumeClick(out _, now), "tagged click not consumed once");
                 foreach (var value in new[] { "garbage", "-1", long.MaxValue.ToString(), now.AddSeconds(-21).Ticks.ToString() })
                 {
                     File.WriteAllText(console.PathFor("now"), value);
-                    Assert(!console.ConsumeClick(now), "accepted expired/future/invalid click");
+                    Assert(!console.ConsumeClick(out _, now), "accepted expired/future/invalid click");
                 }
+                File.WriteAllText(console.PathFor("now"), $"{now.Ticks}|bad-id");
+                Assert(!console.ConsumeClick(out _, now), "accepted an invalid click identifier");
+            });
+        });
+        Test("only the active click can publish lock-screen feedback", () =>
+        {
+            WithChannels((console, remote) =>
+            {
+                var previous = Guid.NewGuid();
+                var current = Guid.NewGuid();
+                var hint = console.PathFor("hint");
+                var pending = $"waiting|5000|{current:B}";
+                File.WriteAllText(hint, pending);
+                Assert(!console.WriteClickHint(previous, "fail") && !console.WriteClickHint(Guid.Empty, "away") &&
+                    File.ReadAllText(hint) == pending, "old click overwrote the retry");
+                Assert(!console.ClearFinishedClickHint() && File.ReadAllText(hint) == pending,
+                    "automatic countdown or delayed session lock erased a pending click");
+                Assert(!remote.WriteClickHint(current, "fail"), "feedback escaped its session");
+                Assert(console.WriteClickHint(current, "away") && File.ReadAllText(hint) == "away",
+                    "active click could not publish feedback");
+                Assert(!console.WriteClickHint(current, "fail"), "a second completion rewrote the active click");
+                Assert(console.ClearFinishedClickHint() && File.ReadAllText(hint) == "",
+                    "completed feedback could not be cleared");
+                File.WriteAllText(hint, "waiting|1000");
+                Assert(console.WriteClickHint(Guid.Empty, "fail") && File.ReadAllText(hint) == "fail",
+                    "legacy waiting state did not accept legacy feedback");
             });
         });
         Test("request waits for target authentication result, not remote unlocked state", () =>

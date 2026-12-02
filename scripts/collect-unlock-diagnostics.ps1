@@ -101,7 +101,7 @@ public static class UnlockDiagnosticSession {
             if ($file.Name -notmatch '^unlock\.[0-9]+\.(result|hint)$') { continue }
             if ($file.Length -gt 256) { continue }
             $value = (Get-Content -LiteralPath $file.FullName -Raw -ErrorAction Stop).Trim()
-            if ($value -match '^([0-9]+\|(ok|fail|submitted)|away|fail|waiting(\|[0-9]+)?|timeout)$') {
+            if ($value -match '^([0-9]+\|(ok|fail|submitted)|away|fail|waiting(\|[0-9]+(\|\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\})?)?|timeout)$') {
                 $states += @{ File = $file.Name; State = $value; ModifiedUtc = $file.LastWriteTimeUtc }
             }
         }

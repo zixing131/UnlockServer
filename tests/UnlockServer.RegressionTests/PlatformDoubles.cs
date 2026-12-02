@@ -72,6 +72,8 @@ namespace UnlockServer
     {
         public static bool ClickUnlock, Available, UnlockResult = true;
         public static uint ClickSession = 7;
+        public static Guid ClickId;
+        public static Guid? HintClickId;
         public static uint? RequestedSession, HintSession;
         public static string Hint;
         public static int Requests;
@@ -82,14 +84,20 @@ namespace UnlockServer
             RequestedSession = targetSession;
             return UnlockResult;
         }
-        public static bool ConsumeUnlockNow(out uint sessionId)
+        public static bool ConsumeUnlockNow(out uint sessionId, out Guid clickId)
         {
             sessionId = ClickSession;
+            clickId = ClickId;
             var result = ClickUnlock; ClickUnlock = false; return result;
         }
         public static bool ConsumeUnlockCancel() => false;
         public static void ClearUnlockHint() { }
-        public static void WriteUnlockHint(string hint, uint? sessionId = null) { Hint = hint; HintSession = sessionId; }
+        public static void WriteUnlockHint(string hint, uint sessionId, Guid clickId)
+        {
+            Hint = hint;
+            HintSession = sessionId;
+            HintClickId = clickId;
+        }
         public static void ClearUnlockWarn() { }
         public static void WriteUnlockWarn(int seconds) { }
     }

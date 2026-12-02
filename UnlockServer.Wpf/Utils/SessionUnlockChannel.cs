@@ -24,16 +24,81 @@ namespace UnlockServer
         public string PathFor(string kind) => Path.Combine(_directory,
             "unlock." + _sessionId.ToString(CultureInfo.InvariantCulture) + "." + kind);
 
-        public bool ConsumeClick(DateTime now)
+        public bool ConsumeClick(out Guid clickId, DateTime? now = null)
+        {
+            clickId = Guid.Empty;
+            var path = PathFor("now");
+            if (!File.Exists(path)) return false;
+
+            // Claim the file before reading. A new click can recreate the original path
+            // while this one is being read, without being deleted by this consumer.
+            var claim = PathFor("now-" + Guid.NewGuid().ToString("N"));
+            var claimed = false;
+            try
+            {
+                File.Move(path, claim);
+                claimed = true;
+                var raw = File.ReadAllText(claim).Trim();
+                var separator = raw.IndexOf('|');
+                var time = separator < 0 ? raw : raw.Substring(0, separator);
+                var nowTicks = (now ?? DateTime.UtcNow).Ticks;
+                if (!long.TryParse(time, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
+                    ticks <= 0 || ticks > nowTicks || nowTicks - ticks > TimeSpan.FromSeconds(20).Ticks)
+                    return false;
+                if (separator < 0) return true; // Older providers write only the timestamp.
+                if (!Guid.TryParseExact(raw.Substring(separator + 1), "B", out var id) || id == Guid.Empty)
+                    return false;
+                clickId = id;
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            finally
+            {
+                if (claimed)
+                {
+                    try { File.Delete(claim); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        public bool WriteClickHint(Guid clickId, string code)
+            => UpdateHint(pending => IsPendingClick(pending, clickId), code);
+
+        public bool ClearFinishedClickHint()
+            => UpdateHint(hint => hint == "away" || hint == "fail" || hint == "timeout", "");
+
+        private static bool IsPendingClick(string pending, Guid clickId)
+        {
+            var fields = pending.Split('|');
+            if (fields[0] != "waiting") return false;
+            if (clickId == Guid.Empty) return fields.Length <= 2;
+            return fields.Length == 3 && Guid.TryParseExact(fields[2], "B", out var pendingClick) &&
+                pendingClick == clickId;
+        }
+
+        private bool UpdateHint(Func<string, bool> canReplace, string code)
         {
             try
             {
-                var path = PathFor("now");
-                if (!File.Exists(path)) return false;
-                var raw = File.ReadAllText(path).Trim();
-                File.Delete(path);
-                if (!long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)) return false;
-                return ticks > 0 && ticks <= now.Ticks && now.Ticks - ticks <= TimeSpan.FromSeconds(20).Ticks;
+                // Both writers take a write-exclusive handle, so a retry cannot start
+                // between checking the click ID and publishing the old response.
+                using (var stream = new FileStream(PathFor("hint"), FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+                {
+                    if (stream.Length > 96) return false;
+                    string pending;
+                    using (var reader = new StreamReader(stream, Encoding.ASCII, false, 128, true))
+                        pending = reader.ReadToEnd();
+                    if (!canReplace(pending)) return false;
+
+                    var bytes = Encoding.ASCII.GetBytes(code);
+                    stream.Position = 0;
+                    stream.SetLength(0);
+                    stream.Write(bytes, 0, bytes.Length);
+                }
+                return true;
             }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
