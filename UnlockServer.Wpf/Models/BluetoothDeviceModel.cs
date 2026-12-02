@@ -8,6 +8,8 @@ namespace UnlockServer.Models
     /// </summary>
     public class BluetoothDeviceModel : ViewModelBase
     {
+        public const int MinimumPresenceTimeoutSeconds = 8;
+
         public BluetoothDeviceModel Copy()
         {
             return new BluetoothDeviceModel
@@ -105,10 +107,16 @@ namespace UnlockServer.Models
             set => SetProperty(ref _lastSeen, value);
         }
 
+        public bool HasRecentSignal(DateTime now, int timeoutSeconds)
+        {
+            return LastSeen != DateTime.MinValue && LastSeen <= now &&
+                (now - LastSeen).TotalSeconds <= Math.Max(timeoutSeconds, MinimumPresenceTimeoutSeconds);
+        }
+
         /// <summary>
         /// RSSI 显示文本
         /// </summary>
-        public string RssiDisplay => $"{Rssi} dBm";
+        public string RssiDisplay => Rssi > -100 ? $"{Rssi} dBm" : "—";
 
         /// <summary>
         /// 信号等级（0-4）

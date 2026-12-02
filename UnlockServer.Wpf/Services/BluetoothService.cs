@@ -9,6 +9,7 @@ using UnlockServer;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Enumeration;
+using Windows.Foundation.Metadata;
 using InTheHand.Net.Sockets;
 
 namespace UnlockServer.Services
@@ -24,11 +25,12 @@ namespace UnlockServer.Services
             "System.Devices.Aep.DeviceAddress",
             "System.Devices.Aep.IsConnected",
             "System.Devices.Aep.IsPaired",
-            "System.Devices.Aep.SignalStrength",
+            SignalStrengthProperty,
             "System.ItemNameDisplay"
         };
 
         private const string SignalStrengthProperty = "System.Devices.Aep.SignalStrength";
+        private const string LastSeenProperty = "System.Devices.Aep.Bluetooth.LastSeenTime";
         private const string DeviceAddressProperty = "System.Devices.Aep.DeviceAddress";
         private const string IsPairedProperty = "System.Devices.Aep.IsPaired";
         private const string IsConnectedProperty = "System.Devices.Aep.IsConnected";
@@ -352,12 +354,27 @@ namespace UnlockServer.Services
 
         private DeviceWatcher CreateWatcher(string selector, string type, int generation)
         {
+            var properties = ApiInformation.IsApiContractPresent("Windows.Foundation.UniversalApiContract", 5)
+                ? RequestedProperties.Concat(new[] { LastSeenProperty })
+                : RequestedProperties;
             var watcher = DeviceInformation.CreateWatcher(
-                selector, RequestedProperties, DeviceInformationKind.AssociationEndpoint);
+                selector, properties, DeviceInformationKind.AssociationEndpoint);
+            var endpoints = new ConcurrentDictionary<string, DeviceInformation>(StringComparer.OrdinalIgnoreCase);
 
-            watcher.Added += (s, info) => { if (generation == _watcherGeneration && IsScanning) OnWatcherAdded(info, type); };
-            watcher.Updated += (s, update) => { if (generation == _watcherGeneration && IsScanning) OnWatcherUpdated(update, type); };
-            watcher.Removed += (s, update) => { /* 周期性 Removed 忽略 */ };
+            watcher.Added += (s, info) =>
+            {
+                if (generation != _watcherGeneration || !IsScanning) return;
+                endpoints[info.Id] = info;
+                OnWatcherAdded(info, type);
+            };
+            watcher.Updated += (s, update) =>
+            {
+                if (generation != _watcherGeneration || !IsScanning ||
+                    !endpoints.TryGetValue(update.Id, out var info)) return;
+                info.Update(update);
+                OnWatcherUpdated(info, update, type);
+            };
+            watcher.Removed += (s, update) => endpoints.TryRemove(update.Id, out _);
             watcher.EnumerationCompleted += (s, e) =>
                 LogHelper.WriteLine($"{type} 枚举完成，当前 {_devices.Count} 个设备");
             watcher.Start();
@@ -440,15 +457,17 @@ namespace UnlockServer.Services
         private void AdvWatcher_Received(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
         {
             if (!IsScanning || !ReferenceEquals(sender, _advWatcher)) return;
-            // 127 is the WinRT out-of-range sentinel, not a very strong signal.
-            if (args.RawSignalStrengthInDBm == 127) return;
+            // WinRT reports 127 for out-of-range devices.
+            if (!IsValidRssi(args.RawSignalStrengthInDBm)) return;
             _lastAdvertisement = DateTime.Now;
             ClearStall();
             var address = BluetoothDiscover.FormatFromUlong(args.BluetoothAddress);
             if (string.IsNullOrEmpty(address)) return;
 
             var name = args.Advertisement?.LocalName;
-            Upsert(address, name, args.RawSignalStrengthInDBm, "BLE", false, true);
+            var observedAt = args.Timestamp.LocalDateTime;
+            if (observedAt <= _lastAdvertisement)
+                Upsert(address, name, args.RawSignalStrengthInDBm, "BLE", false, observedAt);
         }
 
         private void OnWatcherAdded(DeviceInformation deviceInfo, string type)
@@ -457,33 +476,49 @@ namespace UnlockServer.Services
             if (string.IsNullOrEmpty(address)) return;
             NoteWatcherActivity();
 
-            var isPaired = GetIsPaired(deviceInfo.Properties);
-            // Added replays Windows' cache after each restart. Only subsequent Classic
-            // RSSI updates or actual BLE packets count as new proximity observations.
-            Upsert(address, deviceInfo.Name, -100, type, isPaired, false);
+            Upsert(address, deviceInfo.Name, -100, type, GetIsPaired(deviceInfo.Properties));
+            RecordWatcherSignal(address, type, deviceInfo.Properties, classicRssiUpdated: false);
             if (HasBool(deviceInfo.Properties, IsConnectedProperty))
                 SetConnected(address, GetIsConnected(deviceInfo.Properties));
-
         }
 
-        private void OnWatcherUpdated(DeviceInformationUpdate update, string type)
+        private void OnWatcherUpdated(DeviceInformation info, DeviceInformationUpdate update, string type)
         {
-            var address = BluetoothDiscover.NormalizeAddress(update.Id);
-            if (string.IsNullOrEmpty(address))
-                address = BluetoothDiscover.NormalizeAddress(
-                    update.Properties != null &&
-                    update.Properties.TryGetValue(DeviceAddressProperty, out var addrObj)
-                        ? addrObj?.ToString()
-                        : null);
+            var address = GetAddressFromDeviceInfo(info);
             if (string.IsNullOrEmpty(address)) return;
             NoteWatcherActivity();
 
             if (HasBool(update.Properties, IsConnectedProperty))
                 SetConnected(address, GetIsConnected(update.Properties));
 
-            if (type == "Classic" && TryGetRssi(update.Properties, out var rssi) && rssi < 0 && rssi > -127)
-                Upsert(address, null, rssi, type, false, true);
+            // Windows may send the observation time and RSSI in separate updates.
+            if (update.Properties.ContainsKey(LastSeenProperty) || update.Properties.ContainsKey(SignalStrengthProperty))
+                RecordWatcherSignal(address, type, info.Properties,
+                    classicRssiUpdated: type == "Classic" && update.Properties.ContainsKey(SignalStrengthProperty));
         }
+
+        private void RecordWatcherSignal(string address, string type, IReadOnlyDictionary<string, object> properties,
+            bool classicRssiUpdated)
+        {
+            if (!TryGetRssi(properties, out var rssi) || !IsValidRssi(rssi)) return;
+
+            var now = DateTime.Now;
+            if (properties.TryGetValue(LastSeenProperty, out var value) && value is DateTimeOffset lastSeen &&
+                lastSeen != DateTimeOffset.MinValue)
+            {
+                // Added can replay a cached observation. Keep its original age.
+                var observedAt = lastSeen.LocalDateTime;
+                if (observedAt <= now)
+                    Upsert(address, null, rssi, type, false, observedAt);
+            }
+            else if (classicRssiUpdated)
+            {
+                // Retain support for Classic drivers that only report RSSI updates.
+                Upsert(address, null, rssi, type, false, now);
+            }
+        }
+
+        private static bool IsValidRssi(short rssi) => rssi > -127 && rssi < 0;
 
         private bool IsPinned(string address)
         {
@@ -549,7 +584,7 @@ namespace UnlockServer.Services
                     var connected = kv.Value.ConnectionStatus == BluetoothConnectionStatus.Connected;
                     SetConnected(kv.Key, connected);
                     if (connected)
-                        Upsert(kv.Key, kv.Value.Name, -100, "BLE", true, false);
+                        Upsert(kv.Key, kv.Value.Name, -100, "BLE", true);
                 }
                 catch { }
             }
@@ -561,7 +596,7 @@ namespace UnlockServer.Services
                     var connected = kv.Value.ConnectionStatus == BluetoothConnectionStatus.Connected;
                     SetConnected(kv.Key, connected);
                     if (connected)
-                        Upsert(kv.Key, kv.Value.Name, -100, "Classic", true, false);
+                        Upsert(kv.Key, kv.Value.Name, -100, "Classic", true);
                 }
                 catch { }
             }
@@ -610,7 +645,7 @@ namespace UnlockServer.Services
                         continue;
                     }
                     dev.ConnectionStatusChanged += OnHeldLeConnectionChanged;
-                    Upsert(address, dev.Name, -100, "BLE", true, false);
+                    Upsert(address, dev.Name, -100, "BLE", true);
                     SetConnected(address, dev.ConnectionStatus == BluetoothConnectionStatus.Connected);
                 }
             }
@@ -636,7 +671,7 @@ namespace UnlockServer.Services
                         continue;
                     }
                     dev.ConnectionStatusChanged += OnHeldClassicConnectionChanged;
-                    Upsert(address, dev.Name, -100, "Classic", true, false);
+                    Upsert(address, dev.Name, -100, "Classic", true);
                     SetConnected(address, dev.ConnectionStatus == BluetoothConnectionStatus.Connected);
                 }
             }
@@ -649,7 +684,7 @@ namespace UnlockServer.Services
             var connected = sender.ConnectionStatus == BluetoothConnectionStatus.Connected;
             SetConnected(address, connected);
             if (connected)
-                Upsert(address, sender.Name, -100, "BLE", true, false);
+                Upsert(address, sender.Name, -100, "BLE", true);
             LogHelper.WriteLine($"BLE 连接变化: {address} {(connected ? "已连接" : "已断开")}");
         }
 
@@ -660,7 +695,7 @@ namespace UnlockServer.Services
             var connected = sender.ConnectionStatus == BluetoothConnectionStatus.Connected;
             SetConnected(address, connected);
             if (connected)
-                Upsert(address, sender.Name, -100, "Classic", true, false);
+                Upsert(address, sender.Name, -100, "Classic", true);
             LogHelper.WriteLine($"经典蓝牙连接变化: {address} {(connected ? "已连接" : "已断开")}");
         }
 
@@ -702,7 +737,7 @@ namespace UnlockServer.Services
             try { dev.Dispose(); } catch { }
         }
 
-        private void Upsert(string address, string name, short rssi, string type, bool isPaired, bool refreshSeen)
+        private void Upsert(string address, string name, short rssi, string type, bool isPaired, DateTime observedAt = default)
         {
             var isNew = !_devices.ContainsKey(address);
             var device = _devices.AddOrUpdate(address,
@@ -713,20 +748,22 @@ namespace UnlockServer.Services
                     Rssi = rssi,
                     Type = type,
                     IsPaired = isPaired,
-                    LastSeen = refreshSeen ? DateTime.Now : DateTime.MinValue
+                    LastSeen = observedAt
                 },
                 (_, previous) =>
                 {
                     var existing = previous.Copy();
                     if (!string.IsNullOrEmpty(name))
                         existing.Name = name;
-                    if (rssi > -100)
-                        existing.Rssi = rssi;
                     if (isPaired)
                         existing.IsPaired = true;
-                    if (refreshSeen)
-                        existing.LastSeen = DateTime.Now;
-                    if (!string.IsNullOrEmpty(type) && (refreshSeen || existing.LastSeen == DateTime.MinValue))
+                    if (observedAt > existing.LastSeen)
+                    {
+                        existing.Rssi = rssi;
+                        existing.LastSeen = observedAt;
+                        existing.Type = type;
+                    }
+                    else if (existing.LastSeen == DateTime.MinValue)
                         existing.Type = type;
                     if (IsAddressConnected(address))
                         existing.IsConnected = true;
@@ -738,7 +775,7 @@ namespace UnlockServer.Services
                 DeviceDiscovered?.Invoke(this, device);
                 LogHelper.WriteLine($"发现设备: {device.DisplayName} [{address}] {rssi}dBm {(isPaired ? "(已配对)" : "")}");
             }
-            else if (refreshSeen)
+            else if (observedAt != DateTime.MinValue && device.LastSeen == observedAt)
             {
                 DeviceUpdated?.Invoke(this, device);
             }
@@ -772,7 +809,7 @@ namespace UnlockServer.Services
                     {
                         var address = BluetoothDiscover.FormatMacAddress(device.DeviceAddress.ToString());
                         if (string.IsNullOrEmpty(address)) continue;
-                        Upsert(address, device.DeviceName, -100, "Classic", true, false);
+                        Upsert(address, device.DeviceName, -100, "Classic", true);
                     }
                 }
             }
@@ -792,7 +829,7 @@ namespace UnlockServer.Services
                 {
                     var address = GetAddressFromDeviceInfo(info) ?? BluetoothDiscover.NormalizeAddress(info.Id);
                     if (string.IsNullOrEmpty(address)) continue;
-                    Upsert(address, info.Name, -100, "BLE", true, false);
+                    Upsert(address, info.Name, -100, "BLE", true);
                 }
             }
             catch (Exception ex)

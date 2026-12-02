@@ -170,7 +170,8 @@ namespace UnlockServer.Views
 
         private void ViewModel_OnRequestSearchDevice(object sender, int bluetoothType)
         {
-            var deviceListWindow = new DeviceListWindow(bluetoothType, _viewModel.Settings.DeviceAddress)
+            var deviceListWindow = new DeviceListWindow(bluetoothType, _viewModel.Settings.DeviceAddress,
+                _viewModel.Settings.PresenceTimeout)
             {
                 Owner = this
             };

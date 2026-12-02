@@ -20,6 +20,7 @@ namespace UnlockServer.ViewModels
 
         private readonly BluetoothService _bluetoothService;
         private readonly DispatcherTimer _refreshTimer;
+        private readonly int _presenceTimeout;
         private bool _disposed;
 
         private ObservableCollection<BluetoothDeviceModel> _devices;
@@ -159,11 +160,13 @@ namespace UnlockServer.ViewModels
 
         #region 构造函数
 
-        public DeviceListViewModel(int initialBluetoothType = 1, string initialAddress = "")
+        public DeviceListViewModel(int initialBluetoothType = 1, string initialAddress = "",
+            int presenceTimeout = BluetoothDeviceModel.MinimumPresenceTimeoutSeconds)
         {
             _devices = new ObservableCollection<BluetoothDeviceModel>();
             _bluetoothType = initialBluetoothType;
             _selectedAddress = initialAddress;
+            _presenceTimeout = presenceTimeout;
 
             _bluetoothService = BluetoothService.Shared;
             // 初始化定时器
@@ -336,6 +339,7 @@ namespace UnlockServer.ViewModels
 
         private void AddOrUpdateDevice(BluetoothDeviceModel device)
         {
+            var rssi = device.HasRecentSignal(DateTime.Now, _presenceTimeout) ? device.Rssi : (short)-100;
             var existing = Devices.FirstOrDefault(d => 
                 d.Address.Equals(device.Address, StringComparison.OrdinalIgnoreCase));
 
@@ -343,7 +347,7 @@ namespace UnlockServer.ViewModels
             {
                 if (!string.IsNullOrEmpty(device.Name))
                     existing.Name = device.Name;
-                existing.Rssi = device.Rssi;
+                existing.Rssi = rssi;
                 existing.Type = device.Type;
                 existing.LastSeen = device.LastSeen;
                 existing.IsConnected = device.IsConnected;
@@ -356,7 +360,9 @@ namespace UnlockServer.ViewModels
                 if (MatchesSearch(device))
                 {
                     // UI owns its models; scanner updates never raise WPF notifications.
-                    Devices.Add(device.Copy());
+                    var copy = device.Copy();
+                    copy.Rssi = rssi;
+                    Devices.Add(copy);
                     OnPropertyChanged(nameof(ShowScanningHint));
                 }
             }

@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
+using UnlockServer.Models;
 using UnlockServer.ViewModels;
 
 namespace UnlockServer.Views
@@ -16,14 +17,15 @@ namespace UnlockServer.Views
         public string SelectedAddress { get; private set; }
         public int SelectedBluetoothType { get; private set; }
 
-        public DeviceListWindow(int bluetoothType = 1, string initialAddress = "")
+        public DeviceListWindow(int bluetoothType = 1, string initialAddress = "",
+            int presenceTimeout = BluetoothDeviceModel.MinimumPresenceTimeoutSeconds)
         {
             InitializeComponent();
 
             // 从地址中提取纯 MAC 地址
             var pureAddress = ExtractAddress(initialAddress);
 
-            _viewModel = new DeviceListViewModel(bluetoothType, pureAddress);
+            _viewModel = new DeviceListViewModel(bluetoothType, pureAddress, presenceTimeout);
             DataContext = _viewModel;
 
             _viewModel.OnDeviceSelected += ViewModel_OnDeviceSelected;

@@ -283,6 +283,7 @@ namespace UnlockServer
                 if (_bluetooth == null) return;
 
                 var snapshot = _bluetooth.GetDevices();
+                var now = DateTime.Now;
                 bool scanHealthy = !_bluetooth.LooksLikeScanStall();
                 int scanSilence = _bluetooth.ScanSilenceSeconds;
                 int inRangeCount = 0;
@@ -296,95 +297,53 @@ namespace UnlockServer
 
                     bool inRange;
                     short rssi = -100;
-                    bool real = false;
                     string status;
                     bool connected = _bluetooth.IsAddressConnected(bound.Address);
-
-                    bool holdPresence = !islocked && !scanHealthy;
+                    bool hasRecentSignal = found != null && found.HasRecentSignal(now, presenceTimeout);
                     bool freshHere = false;
+
+                    if (hasRecentSignal)
+                        rssi = found.Rssi;
 
                     if (connected)
                     {
-                        if (found != null)
-                        {
-                            rssi = found.Rssi;
-                            real = found.Rssi > -100 && found.LastSeen != DateTime.MinValue;
-                        }
                         inRange = true;
                         freshHere = true;
-                        status = real && rssi > -100 ? $"{rssi} dBm · 已连接" : "已连接";
+                        status = rssi > -100 ? $"{rssi} dBm · 已连接" : "已连接";
                     }
-                    else if (found == null)
+                    else if (hasRecentSignal)
                     {
-                        if (holdPresence && _inRangeByAddress.TryGetValue(bound.Address, out var prevMissing))
-                        {
-                            inRange = prevMissing;
-                            status = islocked ? "锁屏中" : "正在寻找";
-                        }
-                        else
-                        {
-                            inRange = false;
-                            status = "不在附近";
-                        }
-                    }
-                    else if (found.LastSeen == DateTime.MinValue && found.Rssi <= -100)
-                    {
-                        if (holdPresence && _inRangeByAddress.TryGetValue(bound.Address, out var prevWait))
-                        {
-                            inRange = prevWait;
-                            status = "正在寻找";
-                        }
-                        else
-                        {
-                            inRange = false;
-                            status = "正在寻找";
-                        }
+                        _inRangeByAddress.TryGetValue(bound.Address, out var previous);
+                        inRange = rssi > -100 && ApplyHysteresis(bound.Address, rssi, previous);
+                        freshHere = inRange;
+                        status = $"{rssi} dBm";
                     }
                     else
                     {
-                        rssi = found.Rssi;
-                        real = rssi > -100 && found.LastSeen != DateTime.MinValue;
-                        var stale = found.LastSeen == DateTime.MinValue ||
-                                    (DateTime.Now - found.LastSeen).TotalSeconds > Math.Max(presenceTimeout, 8);
-                        if (stale)
-                        {
-                            if (holdPresence && _inRangeByAddress.TryGetValue(bound.Address, out var prevStale))
-                            {
-                                inRange = prevStale;
-                                status = islocked ? "锁屏中" : "正在寻找";
-                            }
-                            else
-                            {
-                                inRange = false;
-                                status = "已离开";
-                            }
-                        }
-                        else
-                        {
-                            _inRangeByAddress.TryGetValue(bound.Address, out var prev);
-                            inRange = ApplyHysteresis(bound.Address, rssi, real, rssi > -100, prev);
-                            freshHere = inRange;
-                            status = real ? $"{rssi} dBm" : "在附近";
-                        }
+                        inRange = !islocked && !scanHealthy &&
+                            _inRangeByAddress.TryGetValue(bound.Address, out var previous) && previous;
+                        status = !scanHealthy || found?.LastSeen == DateTime.MinValue
+                            ? "正在寻找"
+                            : found == null ? "不在附近" : "已离开";
                     }
 
                     _inRangeByAddress[bound.Address] = inRange;
-                    if (inRange)
+                    if (inRange) inRangeCount++;
+                    if (freshHere)
                     {
-                        inRangeCount++;
+                        freshInRangeCount++;
                         if (rssi > bestRssi) bestRssi = rssi;
                     }
-                    if (freshHere) freshInRangeCount++;
 
-                    UpdateDevicePresence?.Invoke(bound.Address, rssi, inRange, status);
+                    UpdateDevicePresence?.Invoke(bound.Address, rssi, freshHere, status);
                 }
 
                 bool isInRange = requireAllDevices ? inRangeCount == enabled.Count : inRangeCount > 0;
                 bool freshInRange = requireAllDevices ? freshInRangeCount == enabled.Count : freshInRangeCount > 0;
                 _combinedInRange = isInRange;
 
-                var title = BuildPresenceSummary(enabled, inRangeCount, bestRssi, isInRange);
-                UpdategRssi?.Invoke(title, isInRange);
+                var title = BuildPresenceSummary(enabled, freshInRangeCount, bestRssi, freshInRange, scanHealthy);
+                UpdategRssi?.Invoke(title, freshInRange);
 
                 var shouldLog = (DateTime.Now - _lastTickLog).TotalSeconds >= 15;
                 if (shouldLog)
@@ -398,11 +357,9 @@ namespace UnlockServer
                 if (_unlockTestRunning)
                     return;
 
-                bool clickHere = freshInRange;
-
                 if (LocalUnlock.ConsumeUnlockNow(out var targetSession))
                 {
-                    HandleClickUnlock(targetSession, clickHere);
+                    HandleClickUnlock(targetSession, freshInRange);
                     return;
                 }
 
@@ -536,9 +493,10 @@ namespace UnlockServer
             }
         }
 
-        private string BuildPresenceSummary(List<BoundDevice> enabled, int inRangeCount, short bestRssi, bool isInRange)
+        private static string BuildPresenceSummary(List<BoundDevice> enabled, int inRangeCount, short bestRssi,
+            bool isInRange, bool scanHealthy)
         {
-            if (_bluetooth != null && _bluetooth.LooksLikeScanStall())
+            if (!scanHealthy && !isInRange)
                 return "正在重新寻找设备";
 
             if (enabled.Count == 1)
@@ -556,9 +514,8 @@ namespace UnlockServer
             return "设备不在附近";
         }
 
-        private bool ApplyHysteresis(string address, short rssi, bool hasRealRssi, bool presenceFlag, bool previous)
+        private bool ApplyHysteresis(string address, short rssi, bool previous)
         {
-            if (!hasRealRssi) return presenceFlag;
             var half = Math.Max(0, hysteresisDb) / 2;
             if (!_inRangeByAddress.ContainsKey(address))
                 return rssi >= rssiyuzhi;

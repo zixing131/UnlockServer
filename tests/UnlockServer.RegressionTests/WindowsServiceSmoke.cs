@@ -1,6 +1,7 @@
 // Compiled separately by scripts/test-windows-service.ps1 against the real WPF
 // assembly. Does not invoke lock/unlock or install the Credential Provider.
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using UnlockServer.Models;
 using UnlockServer.Services;
@@ -41,13 +42,50 @@ class WindowsServiceSmoke
             vm.StopScanning(); vm.Dispose(); vm.Dispose();
             Check((int)Get(service, "_scanUsers") == 1 && service.IsScanning, "closing dialog preserves monitor scan");
 
-            Call(service, "Upsert", Address, "Watch", (short)-50, "BLE", false, true);
+            const string signalKey = "System.Devices.Aep.SignalStrength";
+            const string seenKey = "System.Devices.Aep.Bluetooth.LastSeenTime";
+            var signal = new Dictionary<string, object> { [signalKey] = -50 };
+            Call(service, "Upsert", Address, "Watch", (short)-100, "BLE", true, DateTime.MinValue);
+            Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
+            Check(service.GetDeviceByAddress(Address).LastSeen == DateTime.MinValue,
+                "cached RSSI alone never makes a BLE device present");
+
+            var oldObservation = DateTimeOffset.Now.AddMinutes(-2);
+            signal[seenKey] = oldObservation;
+            Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
+            var cached = service.GetDeviceByAddress(Address);
+            Check(cached.LastSeen == oldObservation.LocalDateTime && !cached.HasRecentSignal(DateTime.Now, 8),
+                "replayed Bluetooth data retains its original age");
+
+            var newObservation = DateTimeOffset.Now.AddSeconds(-2);
+            signal[seenKey] = newObservation;
+            Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
             var before = service.GetDeviceByAddress(Address);
-            Call(service, "Upsert", Address, null, (short)-75, "BLE", false, true);
+            Check(before.LastSeen == newObservation.LocalDateTime && before.HasRecentSignal(DateTime.Now, 8),
+                "a new BLE observation refreshes presence even when RSSI stays unchanged");
+            Call(service, "Upsert", Address, null, (short)-75, "BLE", false, DateTime.Now);
             Check(before.Rssi == -50 && service.GetDeviceByAddress(Address).Rssi == -75, "published cache snapshots are immutable");
             var seen = service.GetDeviceByAddress(Address).LastSeen;
-            Call(service, "Upsert", Address, "Cached metadata", (short)-100, "BLE", true, false);
-            Check(service.GetDeviceByAddress(Address).LastSeen == seen, "metadata never refreshes proximity age");
+            Call(service, "Upsert", Address, "Cached metadata", (short)-100, "BLE", true, DateTime.MinValue);
+            Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
+            Check(service.GetDeviceByAddress(Address).LastSeen == seen && service.GetDeviceByAddress(Address).Rssi == -75,
+                "metadata and older watcher signals cannot overwrite a newer advertisement");
+
+            signal[seenKey] = DateTimeOffset.Now.AddMinutes(1);
+            Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
+            Check(service.GetDeviceByAddress(Address).LastSeen == seen, "future watcher timestamp is ignored");
+
+            const string phone = "11:22:33:44:55:66";
+            signal[seenKey] = newObservation;
+            Call(service, "RecordWatcherSignal", phone, "Classic", signal, false);
+            Check(service.GetDeviceByAddress(phone).LastSeen == newObservation.LocalDateTime,
+                "Classic observations use the same Windows timestamp");
+            signal.Remove(seenKey);
+            signal[signalKey] = -101;
+            Call(service, "RecordWatcherSignal", phone, "Classic", signal, true);
+            Check(service.GetDeviceByAddress(phone).LastSeen > newObservation.LocalDateTime &&
+                service.GetDeviceByAddress(phone).Rssi == -101,
+                "Classic RSSI updates work without a timestamp and replace older stronger readings");
             service.AddManualDevice(Address, type: 1);
             Check(service.GetDeviceByAddress(Address).Type == "Classic", "manual type agrees with cached type");
 

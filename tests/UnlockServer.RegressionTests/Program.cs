@@ -155,6 +155,40 @@ class Program
             vm.StopScanning(); vm.Dispose(); vm.Dispose();
             Assert(BluetoothService.Shared.Users == 1, "closing dialog stopped main monitor");
         });
+        Test("device dialog uses the configured signal timeout", () =>
+        {
+            Nearby();
+            var device = BluetoothService.Shared.Devices[0];
+            device.LastSeen = DateTime.Now.AddSeconds(-12);
+            using var vm = new DeviceListViewModel(2, presenceTimeout: 20);
+            Call(vm, "RefreshDeviceList");
+            Assert(vm.Devices.Single().RssiDisplay == "-50 dBm", "configured timeout ignored");
+            device.LastSeen = DateTime.Now.AddSeconds(-25);
+            Call(vm, "RefreshDeviceList");
+            Assert(vm.Devices.Single().RssiDisplay == "—" && device.Rssi == -50,
+                "dialog displayed an expired signal or modified the scanner cache");
+        });
+        Test("monitor and console click agree during BLE scan recovery", () =>
+        {
+            var manager = Manager();
+            bool summaryNearby = false;
+            bool deviceNearby = false;
+            string summary = null;
+            manager.UpdategRssi = (text, nearby) => { summary = text; summaryNearby = nearby; };
+            manager.UpdateDevicePresence = (_, _, nearby, _) => deviceNearby = nearby;
+            Nearby();
+            BluetoothService.Shared.Stall = true;
+            LocalUnlock.Available = LocalUnlock.ClickUnlock = true;
+            Tick(manager);
+            Assert(summaryNearby && deviceNearby && summary.Contains("在附近") && LocalUnlock.Requests == 1,
+                "scan recovery masked a fresh observation");
+
+            BluetoothService.Shared.Devices[0].LastSeen = DateTime.Now.AddMinutes(-1);
+            LocalUnlock.ClickUnlock = true;
+            Tick(manager);
+            Assert(!summaryNearby && !deviceNearby && LocalUnlock.Requests == 1 && LocalUnlock.Hint == "away",
+                "scan recovery displayed or authorized an expired observation");
+        });
         Test("RDP remains unlocked but console click targets the local lock screen", () =>
         {
             var manager = Manager(); Nearby();
