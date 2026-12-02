@@ -10,21 +10,11 @@ namespace UnlockServer
     public static class LogHelper
     {
         private static readonly object lockObj = new object();
+        private static readonly string logDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Logs");
         private static string logFilePath;
         private static readonly int maxLogFileSizeInMB = 10;
         private static readonly int maxLogFileLines = 10000;
         private static int currentLineCount = 0;
-
-        static LogHelper()
-        {
-            string logDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Logs");
-            if (!Directory.Exists(logDir))
-            {
-                Directory.CreateDirectory(logDir);
-            }
-            logFilePath = Path.Combine(logDir, $"log_{DateTime.Now:yyyyMMdd}.txt");
-            InitializeLineCount();
-        }
 
         private static void InitializeLineCount()
         {
@@ -47,14 +37,15 @@ namespace UnlockServer
 
         public static void WriteLine(string message)
         {
-            string logMessage = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}";
+            var now = DateTime.Now;
+            string logMessage = $"[{now:yyyy-MM-dd HH:mm:ss}] {message}";
 
 #if DEBUG
             System.Diagnostics.Debug.WriteLine(logMessage);
 #endif
             Console.WriteLine(logMessage);
 
-            WriteToFile(logMessage);
+            WriteToFile(logDirectory, logMessage, now);
         }
 
         public static void WriteLine(string format, params object[] args)
@@ -62,13 +53,20 @@ namespace UnlockServer
             WriteLine(string.Format(format, args));
         }
 
-        private static void WriteToFile(string message)
+        private static void WriteToFile(string directory, string message, DateTime now)
         {
             try
             {
                 lock (lockObj)
                 {
-                    CheckAndRotateLogFile();
+                    Directory.CreateDirectory(directory);
+                    var todayPath = Path.Combine(directory, $"log_{now:yyyyMMdd}.txt");
+                    if (logFilePath != todayPath)
+                    {
+                        logFilePath = todayPath;
+                        InitializeLineCount();
+                    }
+                    CheckAndRotateLogFile(now);
 
                     using (StreamWriter sw = new StreamWriter(logFilePath, true, Encoding.UTF8))
                     {
@@ -84,7 +82,7 @@ namespace UnlockServer
             }
         }
 
-        private static void CheckAndRotateLogFile()
+        private static void CheckAndRotateLogFile(DateTime now)
         {
             try
             {
@@ -107,7 +105,7 @@ namespace UnlockServer
                 {
                     string backupPath = Path.Combine(
                         Path.GetDirectoryName(logFilePath),
-                        $"log_{DateTime.Now:yyyyMMdd_HHmmss}.txt"
+                        $"log_{now:yyyyMMdd_HHmmss}.txt"
                     );
                     File.Move(logFilePath, backupPath);
                     currentLineCount = 0;

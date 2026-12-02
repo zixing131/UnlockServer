@@ -4,17 +4,23 @@
 #include <dpapi.h>
 #include <credentialprovider.h>
 #include <ntsecapi.h>
+#include <propkey.h>
+#include <sddl.h>
+#include <shlobj.h>
 #include <strsafe.h>
 #include <shlguid.h>
 #include <shlwapi.h>
+#include <algorithm>
 #include <new>
 #include <string>
+#include <vector>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "credui.lib")
 #pragma comment(lib, "secur32.lib")
+#pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "uuid.lib")
@@ -30,7 +36,6 @@ static const GUID CLSID_UnlockServerProvider =
 static const wchar_t kProviderKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers\\{A31E8C27-9B14-4F6D-8E52-1C7A9D04E6B3}";
 static const wchar_t kEventName[] = L"Global\\UnlockServer.UnlockPulse";
-static const wchar_t kCredPath[] = L"C:\\ProgramData\\UnlockServer\\local.cred";
 static DWORD CurrentSessionId()
 {
     DWORD id = 0xFFFFFFFF;
@@ -38,19 +43,38 @@ static DWORD CurrentSessionId()
     return id;
 }
 
-static std::wstring SessionPath(const wchar_t* kind)
+struct ProviderPaths
 {
-    return L"C:\\ProgramData\\UnlockServer\\unlock." + std::to_wstring(CurrentSessionId()) + L"." + kind;
-}
+    std::wstring credential, request, warning, cancel, now, hint, result, log;
 
-// 每个 LogonUI 只消费自身会话的指令，RDP 与物理控制台不会抢同一个文件。
-static const std::wstring kReqPath = SessionPath(L"req");
-static const std::wstring kWarnPath = SessionPath(L"warn");
-static const std::wstring kCancelPath = SessionPath(L"cancel");
-static const std::wstring kNowPath = SessionPath(L"now");
-static const std::wstring kHintPath = SessionPath(L"hint");
-static const std::wstring kResultPath = SessionPath(L"result");
-static const wchar_t kLogPath[] = L"C:\\ProgramData\\UnlockServer\\provider.log";
+    ProviderPaths()
+    {
+        PWSTR programData = nullptr;
+        HRESULT hr = SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &programData);
+        std::wstring directory = SUCCEEDED(hr) && programData ? programData : L"";
+        CoTaskMemFree(programData);
+        if (directory.empty()) return;
+
+        directory += L"\\UnlockServer\\";
+        // Every LogonUI reads only its own session's request and feedback.
+        const auto session = directory + L"unlock." + std::to_wstring(CurrentSessionId()) + L".";
+        credential = directory + L"local.cred";
+        log = directory + L"provider.log";
+        request = session + L"req";
+        warning = session + L"warn";
+        cancel = session + L"cancel";
+        now = session + L"now";
+        hint = session + L"hint";
+        result = session + L"result";
+    }
+};
+
+static const ProviderPaths& Paths()
+{
+    // Shell folder lookup must run outside DllMain's loader lock.
+    static const ProviderPaths paths;
+    return paths;
+}
 
 enum FieldId { FID_TILE = 0, FID_TITLE = 1, FID_SUBTITLE = 2, FID_UNLOCK_NOW = 3, FID_CANCEL = 4, FID_COUNT = 5 };
 
@@ -106,7 +130,7 @@ static HBITMAP CreateTileBitmap()
 
 static void ProvLog(const char* msg)
 {
-    HANDLE h = CreateFileW(kLogPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE h = CreateFileW(Paths().log.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
     SYSTEMTIME st;
@@ -156,7 +180,7 @@ static bool ReadUtf8File(const wchar_t* path, char* buf, DWORD bufSize)
 static bool IsUnlockRequested(unsigned long long* token = nullptr)
 {
     char raw[64] = {};
-    if (!ReadUtf8File(kReqPath.c_str(), raw, sizeof(raw))) return false;
+    if (!ReadUtf8File(Paths().request.c_str(), raw, sizeof(raw))) return false;
     unsigned long long ticks = 0;
     if (sscanf_s(raw, "%llu", &ticks) != 1 || ticks == 0) return false;
 
@@ -188,7 +212,7 @@ static bool GetWarnRemain(int* seconds)
     if (!seconds) return false;
     *seconds = 0;
     char raw[64] = {};
-    if (!ReadUtf8File(kWarnPath.c_str(), raw, sizeof(raw))) return false;
+    if (!ReadUtf8File(Paths().warning.c_str(), raw, sizeof(raw))) return false;
     unsigned long long ticks = 0;
     if (sscanf_s(raw, "%llu", &ticks) != 1 || ticks == 0) return false;
     unsigned long long nowTicks = NowDotNetTicks();
@@ -310,14 +334,14 @@ static void WriteResult(unsigned long long token, const char* status)
     if (!token) return;
     char text[64] = {};
     sprintf_s(text, "%llu|%s", token, status);
-    WriteTextFile(kResultPath.c_str(), text);
+    WriteTextFile(Paths().result.c_str(), text);
     PulseUnlock();
 }
 
 static int HintCode()
 {
     char raw[32] = {};
-    if (!ReadUtf8File(kHintPath.c_str(), raw, sizeof(raw))) return 0;
+    if (!ReadUtf8File(Paths().hint.c_str(), raw, sizeof(raw))) return 0;
     if (strcmp(raw, "away") == 0) return 1;
     if (strcmp(raw, "fail") == 0) return 2;
     if (strcmp(raw, "waiting") == 0) return 3;
@@ -343,10 +367,10 @@ static bool WriteNowFile()
     if (CurrentSessionId() != WTSGetActiveConsoleSessionId()) return false;
     char line[32] = {};
     sprintf_s(line, "%llu", NowDotNetTicks());
-    WriteTextFile(kHintPath.c_str(), "waiting");
-    if (!WriteTextFile(kNowPath.c_str(), line))
+    WriteTextFile(Paths().hint.c_str(), "waiting");
+    if (!WriteTextFile(Paths().now.c_str(), line))
     {
-        WriteTextFile(kHintPath.c_str(), "fail");
+        WriteTextFile(Paths().hint.c_str(), "fail");
         return false;
     }
     PulseUnlock();
@@ -355,7 +379,7 @@ static bool WriteNowFile()
 
 static void WriteCancelFile()
 {
-    HANDLE h = CreateFileW(kCancelPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE h = CreateFileW(Paths().cancel.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
     char line[32] = {};
@@ -363,13 +387,13 @@ static void WriteCancelFile()
     DWORD w = 0;
     if (n > 0) WriteFile(h, line, (DWORD)n, &w, nullptr);
     CloseHandle(h);
-    DeleteFileW(kWarnPath.c_str());
+    DeleteFileW(Paths().warning.c_str());
 }
 
-static bool DpapiUnprotectFile(const wchar_t* path, wchar_t* domain, wchar_t* user, wchar_t* pass, wchar_t* sid, DWORD cch)
+static bool DpapiUnprotectFile(const wchar_t* path, wchar_t* domain, wchar_t* user, wchar_t* pass, DWORD cch)
 {
-    domain[0] = user[0] = pass[0] = 0;
-    if (sid) sid[0] = 0;
+    domain[0] = user[0] = 0;
+    if (pass) pass[0] = 0;
 
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -381,6 +405,11 @@ static bool DpapiUnprotectFile(const wchar_t* path, wchar_t* domain, wchar_t* us
     }
     DWORD n = (DWORD)sz.QuadPart;
     BYTE* blob = (BYTE*)LocalAlloc(LMEM_FIXED, n);
+    if (!blob)
+    {
+        CloseHandle(h);
+        return false;
+    }
     DWORD read = 0;
     BOOL ok = ReadFile(h, blob, n, &read, nullptr);
     CloseHandle(h);
@@ -402,29 +431,88 @@ static bool DpapiUnprotectFile(const wchar_t* path, wchar_t* domain, wchar_t* us
     LocalFree(blob);
 
     int wlen = MultiByteToWideChar(CP_UTF8, 0, (LPCSTR)out.pbData, (int)out.cbData, nullptr, 0);
-    wchar_t* wide = (wchar_t*)LocalAlloc(LMEM_FIXED, (wlen + 1) * sizeof(wchar_t));
-    MultiByteToWideChar(CP_UTF8, 0, (LPCSTR)out.pbData, (int)out.cbData, wide, wlen);
-    wide[wlen] = 0;
+    const auto wideSize = (wlen + 1) * sizeof(wchar_t);
+    wchar_t* wide = wlen > 0 ? (wchar_t*)LocalAlloc(LMEM_FIXED, wideSize) : nullptr;
+    bool decoded = wide && MultiByteToWideChar(
+        CP_UTF8, 0, (LPCSTR)out.pbData, (int)out.cbData, wide, wlen) == wlen;
+    SecureZeroMemory(out.pbData, out.cbData);
     LocalFree(out.pbData);
+    if (!decoded)
+    {
+        if (wide)
+        {
+            SecureZeroMemory(wide, wideSize);
+            LocalFree(wide);
+        }
+        return false;
+    }
+    wide[wlen] = 0;
 
     wchar_t* p1 = wcschr(wide, L'\n');
-    if (!p1) { LocalFree(wide); return false; }
-    *p1 = 0;
-    wchar_t* p2 = wcschr(p1 + 1, L'\n');
-    if (!p2) { LocalFree(wide); return false; }
-    *p2 = 0;
-    wchar_t* p3 = wcschr(p2 + 1, L'\n');
-    if (p3) *p3 = 0;
+    wchar_t* p2 = p1 ? wcschr(p1 + 1, L'\n') : nullptr;
+    bool valid = false;
+    if (p2)
+    {
+        *p1 = 0;
+        *p2 = 0;
+        // Keep reading credentials saved with the legacy SID suffix.
+        wchar_t* p3 = wcschr(p2 + 1, L'\n');
+        if (p3) *p3 = 0;
+        valid = p1[1] && p2[1] &&
+            SUCCEEDED(StringCchCopyW(domain, cch, wide[0] ? wide : L".")) &&
+            SUCCEEDED(StringCchCopyW(user, cch, p1 + 1)) &&
+            (!pass || SUCCEEDED(StringCchCopyW(pass, cch, p2 + 1)));
+    }
 
-    StringCchCopyW(domain, cch, wide[0] ? wide : L".");
-    StringCchCopyW(user, cch, p1 + 1);
-    StringCchCopyW(pass, cch, p2 + 1);
-    if (sid && p3)
-        StringCchCopyW(sid, cch, p3 + 1);
-
-    SecureZeroMemory(wide, (wlen + 1) * sizeof(wchar_t));
+    SecureZeroMemory(wide, wideSize);
     LocalFree(wide);
-    return user[0] != 0 && pass[0] != 0;
+    return valid;
+}
+
+static std::wstring QualifiedAccount(const wchar_t* domain, const wchar_t* user)
+{
+    wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1] = {};
+    DWORD size = ARRAYSIZE(computer);
+    if (wcscmp(domain, L".") == 0 && GetComputerNameW(computer, &size))
+        domain = computer;
+    return std::wstring(domain) + L"\\" + user;
+}
+
+static std::wstring FindAccountSid(ICredentialProviderUserArray* users, DWORD count, const std::wstring& account)
+{
+    std::vector<std::wstring> listedSids;
+    for (DWORD i = 0; i < count; ++i)
+    {
+        ICredentialProviderUser* user = nullptr;
+        if (FAILED(users->GetAt(i, &user)) || !user) continue;
+        PWSTR sid = nullptr;
+        PWSTR name = nullptr;
+        user->GetSid(&sid);
+        user->GetStringValue(PKEY_Identity_QualifiedUserName, &name);
+        if (sid && sid[0])
+            listedSids.emplace_back(sid);
+        bool matches = sid && sid[0] && name && _wcsicmp(name, account.c_str()) == 0;
+        CoTaskMemFree(name);
+        CoTaskMemFree(sid);
+        user->Release();
+        if (matches)
+            return listedSids.back();
+    }
+
+    // A qualified login name can be an alias for the name in the user array.
+    // Only use its resolved SID if that SID is offered by this LogonUI.
+    BYTE accountSid[SECURITY_MAX_SID_SIZE] = {};
+    DWORD sidSize = sizeof(accountSid);
+    wchar_t domain[256] = {};
+    DWORD domainSize = ARRAYSIZE(domain);
+    SID_NAME_USE use;
+    if (listedSids.empty() || !LookupAccountNameW(nullptr, account.c_str(), accountSid, &sidSize, domain, &domainSize, &use))
+        return L"";
+    PWSTR resolved = nullptr;
+    if (!ConvertSidToStringSidW(accountSid, &resolved)) return L"";
+    const auto match = std::find(listedSids.begin(), listedSids.end(), resolved);
+    LocalFree(resolved);
+    return match == listedSids.end() ? L"" : *match;
 }
 
 static void UnicodeStringInit(UNICODE_STRING* us, wchar_t* s)
@@ -505,7 +593,6 @@ class UnlockCredential : public ICredentialProviderCredential2
 public:
     UnlockCredential() : _ref(1), _cpus(CPUS_INVALID), _events(nullptr), _requestToken(0)
     {
-        _sid[0] = 0;
         InterlockedIncrement(&g_dllRef);
     }
     ~UnlockCredential()
@@ -520,9 +607,11 @@ public:
         return S_OK;
     }
 
-    void SetSid(const wchar_t* sid)
+    void SetAccount(const std::wstring& sid, const std::wstring& account, bool available)
     {
-        StringCchCopyW(_sid, 128, sid ? sid : L"");
+        _sid = sid;
+        _account = account;
+        _accountAvailable = available;
     }
 
     void RefreshWarnUi()
@@ -680,21 +769,30 @@ public:
 
         // 没有后台验证过蓝牙的新鲜请求时，即使选中磁贴也不能提交凭据。
         unsigned long long token = 0;
-        if (!IsUnlockRequested(&token)) return S_OK;
+        if (!_accountAvailable || !IsUnlockRequested(&token)) return S_OK;
         _requestToken = token;
 
-        wchar_t domain[256] = {}, user[256] = {}, pass[256] = {}, fileSid[128] = {};
-        if (!DpapiUnprotectFile(kCredPath, domain, user, pass, fileSid, 256))
+        wchar_t domain[256] = {}, user[256] = {}, pass[256] = {};
+        if (!DpapiUnprotectFile(Paths().credential.c_str(), domain, user, pass, ARRAYSIZE(domain)))
         {
+            SecureZeroMemory(pass, sizeof(pass));
             WriteResult(token, "fail");
-            DeleteFileW(kReqPath.c_str());
+            DeleteFileW(Paths().request.c_str());
             ProvLog("GetSerialization: no saved credential");
             SHStrDupW(L"Windows password is not saved.", ppszOptionalStatusText);
             *pcpsiOptionalStatusIcon = CPSI_ERROR;
             return S_OK;
         }
-        if (!_sid[0] && fileSid[0])
-            StringCchCopyW(_sid, 128, fileSid);
+        if (!_account.empty() && _wcsicmp(_account.c_str(), QualifiedAccount(domain, user).c_str()) != 0)
+        {
+            SecureZeroMemory(pass, sizeof(pass));
+            WriteResult(token, "fail");
+            DeleteFileW(Paths().request.c_str());
+            ProvLog("GetSerialization: saved account changed");
+            SHStrDupW(L"已配置的 Windows 账号已变更。请重新进入锁屏后重试。", ppszOptionalStatusText);
+            *pcpsiOptionalStatusIcon = CPSI_ERROR;
+            return S_OK;
+        }
 
         BYTE* rgb = nullptr;
         DWORD cb = 0;
@@ -703,7 +801,7 @@ public:
         if (FAILED(hr))
         {
             WriteResult(token, "fail");
-            DeleteFileW(kReqPath.c_str());
+            DeleteFileW(Paths().request.c_str());
             ProvLog("GetSerialization: pack failed");
             return hr;
         }
@@ -714,7 +812,7 @@ public:
         {
             CoTaskMemFree(rgb);
             WriteResult(token, "fail");
-            DeleteFileW(kReqPath.c_str());
+            DeleteFileW(Paths().request.c_str());
             ProvLog("GetSerialization: auth package failed");
             return hr;
         }
@@ -724,7 +822,7 @@ public:
         pcpcs->rgbSerialization = rgb;
         pcpcs->clsidCredentialProvider = CLSID_UnlockServerProvider;
         *pcpgsr = CPGSR_RETURN_CREDENTIAL_FINISHED;
-        DeleteFileW(kReqPath.c_str());
+        DeleteFileW(Paths().request.c_str());
         WriteResult(token, "submitted");
         ProvLog("GetSerialization: submitted");
         return S_OK;
@@ -738,7 +836,7 @@ public:
         _requestToken = 0;
         if (status != 0)
         {
-            WriteTextFile(kHintPath.c_str(), "fail");
+            WriteTextFile(Paths().hint.c_str(), "fail");
             SHStrDupW(L"Windows 拒绝登录，请检查保存的账号密码。", ppsz);
             *icon = CPSI_ERROR;
             ProvLog("ReportResult: logon failed");
@@ -750,19 +848,21 @@ public:
 
     IFACEMETHODIMP GetUserSid(LPWSTR* sid)
     {
-        if (!_sid[0])
+        if (_sid.empty())
         {
             *sid = nullptr;
             return S_FALSE;
         }
-        return SHStrDupW(_sid, sid);
+        return SHStrDupW(_sid.c_str(), sid);
     }
 
 private:
     LONG _ref;
     CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus;
     ICredentialProviderCredentialEvents* _events;
-    wchar_t _sid[128];
+    std::wstring _sid;
+    std::wstring _account;
+    bool _accountAvailable = true;
     unsigned long long _requestToken;
 };
 
@@ -772,7 +872,6 @@ public:
     UnlockProvider() : _ref(1), _cpus(CPUS_INVALID), _events(nullptr), _upAdvise(0),
         _cred(nullptr), _stop(nullptr), _thread(nullptr), _warnActive(false), _lastRemain(-1), _hintCode(0)
     {
-        _userSid[0] = 0;
         InterlockedIncrement(&g_dllRef);
     }
     ~UnlockProvider()
@@ -813,7 +912,7 @@ public:
         if (_cred) { _cred->Release(); _cred = nullptr; }
         _cred = new (std::nothrow) UnlockCredential();
         if (!_cred) return E_OUTOFMEMORY;
-        if (_userSid[0]) _cred->SetSid(_userSid);
+        _cred->SetAccount(_userSid, _account, _accountAvailable);
         ProvLog(cpus == CPUS_UNLOCK_WORKSTATION ? "SetUsageScenario unlock" : "SetUsageScenario logon");
         return _cred->RuntimeClassInitialize(cpus);
     }
@@ -876,39 +975,43 @@ public:
 
     IFACEMETHODIMP GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* pbAutoLogonWithDefault)
     {
-        *pdwCount = 1;
-        *pdwDefault = 0;
-        BOOL autoLogon = IsUnlockRequested() ? TRUE : FALSE;
+        const bool available = _cred && _accountAvailable;
+        *pdwCount = available ? 1 : 0;
+        *pdwDefault = available ? 0 : CREDENTIAL_PROVIDER_NO_DEFAULT;
+        BOOL autoLogon = available && IsUnlockRequested() ? TRUE : FALSE;
         *pbAutoLogonWithDefault = autoLogon;
         if (autoLogon) ProvLog("GetCredentialCount auto-logon");
         return S_OK;
     }
     IFACEMETHODIMP GetCredentialAt(DWORD i, ICredentialProviderCredential** ppcpc)
     {
-        if (i != 0 || !_cred) return E_INVALIDARG;
+        if (i != 0 || !_cred || !_accountAvailable) return E_INVALIDARG;
         return _cred->QueryInterface(IID_ICredentialProviderCredential, (void**)ppcpc);
     }
 
     IFACEMETHODIMP SetUserArray(ICredentialProviderUserArray* users)
     {
-        _userSid[0] = 0;
-        if (!users) return S_OK;
+        _userSid.clear();
+        _account.clear();
+        _accountAvailable = !users;
         DWORD count = 0;
-        if (FAILED(users->GetCount(&count)) || count == 0) return S_OK;
-        ICredentialProviderUser* user = nullptr;
-        if (SUCCEEDED(users->GetAt(0, &user)) && user)
+        if (users && SUCCEEDED(users->GetCount(&count)))
         {
-            LPWSTR sid = nullptr;
-            if (SUCCEEDED(user->GetSid(&sid)) && sid)
+            if (count == 0)
+                _accountAvailable = true;
+            else
             {
-                StringCchCopyW(_userSid, 128, sid);
-                CoTaskMemFree(sid);
-                ProvLog("SetUserArray got SID");
+                wchar_t domain[256] = {}, username[256] = {};
+                if (DpapiUnprotectFile(Paths().credential.c_str(), domain, username, nullptr, ARRAYSIZE(domain)))
+                {
+                    _account = QualifiedAccount(domain, username);
+                    _userSid = FindAccountSid(users, count, _account);
+                    _accountAvailable = !_userSid.empty();
+                }
             }
-            user->Release();
         }
-        if (_cred && _userSid[0])
-            _cred->SetSid(_userSid);
+        if (_cred)
+            _cred->SetAccount(_userSid, _account, _accountAvailable);
         return S_OK;
     }
 
@@ -975,7 +1078,7 @@ private:
                 if (!waitingSince) waitingSince = GetTickCount64();
                 if (GetTickCount64() - waitingSince >= 25000)
                 {
-                    WriteTextFile(kHintPath.c_str(), "timeout");
+                    WriteTextFile(Paths().hint.c_str(), "timeout");
                     hintCode = 4;
                 }
             }
@@ -1006,7 +1109,9 @@ private:
     UnlockCredential* _cred;
     HANDLE _stop;
     HANDLE _thread;
-    wchar_t _userSid[128];
+    std::wstring _userSid;
+    std::wstring _account;
+    bool _accountAvailable = true;
     bool _warnActive;
     int _lastRemain;
     int _hintCode;
@@ -1057,7 +1162,6 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID)
     {
         g_hModule = h;
         DisableThreadLibraryCalls(h);
-        ProvLog("DllMain attach");
     }
     return TRUE;
 }

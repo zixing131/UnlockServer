@@ -2,6 +2,7 @@
 // assembly. Does not invoke lock/unlock or install the Credential Provider.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using UnlockServer.Models;
 using UnlockServer.Services;
@@ -16,12 +17,39 @@ class WindowsServiceSmoke
     static object Call(object value, string name, params object[] args) => value.GetType().GetMethod(name, Private).Invoke(value, args);
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine("PASS " + message); }
 
+    static void CheckLogging()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-LogTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var directory = Path.Combine(root, "Logs");
+            var write = typeof(UnlockServer.LogHelper).GetMethod("WriteToFile", BindingFlags.Static | BindingFlags.NonPublic);
+            var beforeMidnight = new DateTime(2026, 1, 2, 23, 59, 59);
+            var afterMidnight = beforeMidnight.AddSeconds(1);
+
+            File.WriteAllText(directory, "blocking file");
+            write.Invoke(null, new object[] { directory, "unwritable", beforeMidnight });
+            Check(File.ReadAllText(directory) == "blocking file", "log directory failure leaves the file alone and does not throw");
+            File.Delete(directory);
+
+            write.Invoke(null, new object[] { directory, "before midnight", beforeMidnight });
+            write.Invoke(null, new object[] { directory, "after midnight", afterMidnight });
+            var previous = File.ReadAllText(Path.Combine(directory, $"log_{beforeMidnight:yyyyMMdd}.txt"));
+            var current = File.ReadAllText(Path.Combine(directory, $"log_{afterMidnight:yyyyMMdd}.txt"));
+            Check(previous.Trim() == "before midnight" && current.Trim() == "after midnight",
+                "logging recovers from a directory failure and switches files after midnight");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [STAThread]
     static void Main()
     {
         var service = BluetoothService.Shared;
         try
         {
+            CheckLogging();
             // 只读核验真实 Windows 会话查询，不修改会话或登录状态。
             var wan = typeof(BluetoothService).Assembly.GetType("UnlockServer.WanClient");
             var query = wan.GetMethod("QuerySessionLocked", BindingFlags.Static | BindingFlags.NonPublic);
