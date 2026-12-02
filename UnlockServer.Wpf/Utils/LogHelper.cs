@@ -43,7 +43,7 @@ namespace UnlockServer
 #if DEBUG
             System.Diagnostics.Debug.WriteLine(logMessage);
 #endif
-            Console.WriteLine(logMessage);
+            WriteToConsole(logMessage);
 
             WriteToFile(logDirectory, logMessage, now);
         }
@@ -51,6 +51,13 @@ namespace UnlockServer
         public static void WriteLine(string format, params object[] args)
         {
             WriteLine(string.Format(format, args));
+        }
+
+        private static void WriteToConsole(string message)
+        {
+            try { Console.WriteLine(message); }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
         }
 
         private static void WriteToFile(string directory, string message, DateTime now)
@@ -78,7 +85,7 @@ namespace UnlockServer
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"写入日志文件失败: {ex.Message}");
+                WriteToConsole($"写入日志文件失败: {ex.Message}");
             }
         }
 

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using UnlockServer.Models;
 using UnlockServer.Services;
 using UnlockServer.ViewModels;
@@ -17,6 +18,12 @@ class WindowsServiceSmoke
     static object Call(object value, string name, params object[] args) => value.GetType().GetMethod(name, Private).Invoke(value, args);
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine("PASS " + message); }
 
+    private sealed class ClosedConsole : TextWriter
+    {
+        public override Encoding Encoding => Encoding.UTF8;
+        public override void WriteLine(string value) => throw new IOException("Closed test console");
+    }
+
     static void CheckLogging()
     {
         var root = Path.Combine(Path.GetTempPath(), "UnlockServer-LogTest-" + Guid.NewGuid().ToString("N"));
@@ -25,15 +32,25 @@ class WindowsServiceSmoke
         {
             var directory = Path.Combine(root, "Logs");
             var write = typeof(UnlockServer.LogHelper).GetMethod("WriteToFile", BindingFlags.Static | BindingFlags.NonPublic);
+            var writeConsole = typeof(UnlockServer.LogHelper).GetMethod("WriteToConsole", BindingFlags.Static | BindingFlags.NonPublic);
             var beforeMidnight = new DateTime(2026, 1, 2, 23, 59, 59);
             var afterMidnight = beforeMidnight.AddSeconds(1);
 
             File.WriteAllText(directory, "blocking file");
-            write.Invoke(null, new object[] { directory, "unwritable", beforeMidnight });
-            Check(File.ReadAllText(directory) == "blocking file", "log directory failure leaves the file alone and does not throw");
-            File.Delete(directory);
-
-            write.Invoke(null, new object[] { directory, "before midnight", beforeMidnight });
+            var previousOutput = Console.Out;
+            try
+            {
+                Console.SetOut(new ClosedConsole());
+                writeConsole.Invoke(null, new object[] { "unwritable console" });
+                write.Invoke(null, new object[] { directory, "unwritable", beforeMidnight });
+                if (File.ReadAllText(directory) != "blocking file")
+                    throw new Exception("log directory failure modified the existing file");
+                File.Delete(directory);
+                write.Invoke(null, new object[] { directory, "before midnight", beforeMidnight });
+            }
+            finally { Console.SetOut(previousOutput); }
+            Check(File.Exists(Path.Combine(directory, $"log_{beforeMidnight:yyyyMMdd}.txt")),
+                "closed console cannot interrupt file logging or break file error reporting");
             write.Invoke(null, new object[] { directory, "after midnight", afterMidnight });
             var previous = File.ReadAllText(Path.Combine(directory, $"log_{beforeMidnight:yyyyMMdd}.txt"));
             var current = File.ReadAllText(Path.Combine(directory, $"log_{afterMidnight:yyyyMMdd}.txt"));
