@@ -528,6 +528,8 @@ namespace UnlockServer
             // 点击来自物理控制台锁屏，与后台所在 RDP 会话是否锁定无关。
             if (!deviceHere)
             {
+                if (_pending == PendingKind.Unlock)
+                    DismissPending();
                 LogHelper.WriteLine("点击解锁：设备不在旁边");
                 LocalUnlock.WriteUnlockHint("away", targetSession, clickId);
                 return;

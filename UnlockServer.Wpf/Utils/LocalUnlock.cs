@@ -352,7 +352,7 @@ namespace UnlockServer
                             Guid.TryParseExact(kind.Substring(4), "N", out _);
                         uint session;
                         if ((parts.Length == 2 || (parts.Length == 3 && uint.TryParse(parts[1], out session))) &&
-                            (claimedClick || kind == "req" || kind == "result" || kind == "now" ||
+                            (claimedClick || kind == "req" || kind == "req-lock" || kind == "result" || kind == "now" ||
                                 kind == "warn" || kind == "cancel" || kind == "hint"))
                             TryDeleteFile(file);
                     }

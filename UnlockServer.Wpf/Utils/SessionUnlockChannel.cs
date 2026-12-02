@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -10,7 +9,6 @@ namespace UnlockServer
     // 临时指令按目标会话隔离；接收方只读取自己的文件，不能抢走其他锁屏的请求。
     internal sealed class SessionUnlockChannel
     {
-        private static readonly ConcurrentDictionary<string, object> Gates = new ConcurrentDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         private readonly string _directory;
         private readonly uint _sessionId;
 
@@ -106,10 +104,18 @@ namespace UnlockServer
 
         public bool Request(Action pulse, Action<int> delay = null, int attempts = 50)
         {
-            var gate = Gates.GetOrAdd(Path.GetFullPath(PathFor("req")), _ => new object());
-            if (!Monitor.TryEnter(gate)) return false;
-            try { return RequestCore(pulse, delay ?? Thread.Sleep, attempts); }
-            finally { Monitor.Exit(gate); }
+            Directory.CreateDirectory(_directory);
+            FileStream requestLock;
+            try
+            {
+                // Keep the same lock file across requests. Closing the handle also releases
+                // the lock when the requesting process exits unexpectedly.
+                requestLock = new FileStream(PathFor("req-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) { return false; }
+
+            using (requestLock)
+                return RequestCore(pulse, delay ?? Thread.Sleep, attempts);
         }
 
         private bool RequestCore(Action pulse, Action<int> delay, int attempts)
@@ -117,7 +123,6 @@ namespace UnlockServer
             var token = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
             var request = PathFor("req");
             var result = PathFor("result");
-            Directory.CreateDirectory(_directory);
             try
             {
                 // 一次请求只写一次。删除文件仅代表已提交，必须等待相同令牌的认证结果。

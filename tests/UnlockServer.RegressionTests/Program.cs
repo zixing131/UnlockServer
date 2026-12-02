@@ -209,6 +209,22 @@ class Program
             Assert(LocalUnlock.Requests == 0 && WanClient.Unlocks == 0 && LocalUnlock.Hint == "away" &&
                 LocalUnlock.HintSession == LocalUnlock.ClickSession, "stale Bluetooth authorized console unlock");
         });
+        Test("unsuccessful console click dismisses the automatic unlock countdown immediately", () =>
+        {
+            var manager = Manager();
+            manager.isautounlock = true;
+            manager.sessionSwitchClass.IsLocked = true;
+            Nearby();
+            Set(manager, "_deviceEnteredTime", (DateTime?)DateTime.Now.AddMinutes(-1));
+            Tick(manager);
+            Assert(Get(manager, "_pending").ToString() == "Unlock", "setup did not start an automatic unlock countdown");
+
+            BluetoothService.Shared.Devices.Clear();
+            LocalUnlock.Available = LocalUnlock.ClickUnlock = true;
+            Tick(manager);
+            Assert(Get(manager, "_pending").ToString() == "None" && LocalUnlock.Hint == "away" &&
+                LocalUnlock.Requests == 0, "a failed click left the countdown active or submitted a request");
+        });
         Test("console failure is returned to its session without remote fallback", () =>
         {
             var manager = Manager(); Nearby();
@@ -306,6 +322,9 @@ class Program
                     bool competing = Task.Run(() => console.Request(() => { }, __ => { }, 1)).GetAwaiter().GetResult();
                     Assert(!competing && File.ReadAllText(console.PathFor("req")) == token,
                         "concurrent request replaced in-flight token");
+                    bool remoteStarted = false;
+                    remote.Request(() => remoteStarted = true, __ => { }, 1);
+                    Assert(remoteStarted, "an in-flight request blocked a separate session");
                     File.WriteAllText(console.PathFor("result"), token + "|ok");
                 }, 1);
                 Assert(ok, "original request lost its response");

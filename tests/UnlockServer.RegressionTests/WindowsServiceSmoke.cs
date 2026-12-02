@@ -2,6 +2,7 @@
 // assembly. Does not invoke lock/unlock or install the Credential Provider.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -98,14 +99,68 @@ class WindowsServiceSmoke
         finally { Directory.Delete(root, true); }
     }
 
-    [STAThread]
-    static void Main()
+    static bool RequestInTestSession(string directory, Action pulse, Action<int> delay)
     {
+        var type = typeof(BluetoothService).Assembly.GetType("UnlockServer.SessionUnlockChannel", true);
+        var channel = Activator.CreateInstance(type, directory, 7u);
+        return (bool)type.GetMethod("Request").Invoke(channel, new object[] { pulse, delay, 1 });
+    }
+
+    static void CheckRequestProcessIsolation()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-RequestTest-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var request = Path.Combine(root, "unlock.7.req");
+            var result = Path.Combine(root, "unlock.7.result");
+            var completed = RequestInTestSession(root, () => { }, _ =>
+            {
+                var token = File.ReadAllText(request);
+                var start = new ProcessStartInfo
+                {
+                    FileName = Assembly.GetExecutingAssembly().Location,
+                    Arguments = $"--competing-test-request \"{root}\"",
+                    UseShellExecute = false
+                };
+                using (var child = Process.Start(start))
+                {
+                    if (!child.WaitForExit(10000))
+                    {
+                        child.Kill();
+                        child.WaitForExit(1000);
+                        throw new Exception("competing request process did not exit");
+                    }
+                    Check(child.ExitCode == 0 && File.ReadAllText(request) == token,
+                        "an independent Windows process cannot overwrite an active request");
+                }
+                File.WriteAllText(result, token + "|ok");
+            });
+            Check(completed && !File.Exists(request), "the original request receives its result and cleans up");
+            File.Delete(result);
+            bool started = false;
+            RequestInTestSession(root, () => started = true, _ => { });
+            Check(started && !File.Exists(request), "a new request can run after the original releases its lock");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        if (args.Length == 2 && args[0] == "--competing-test-request")
+        {
+            bool started = false;
+            var completed = RequestInTestSession(args[1], () => started = true, _ => { });
+            Environment.ExitCode = started || completed ? 1 : 0;
+            return;
+        }
+
         var service = BluetoothService.Shared;
         try
         {
             CheckLogging();
             CheckClickFeedbackSharing();
+            CheckRequestProcessIsolation();
             // 只读核验真实 Windows 会话查询，不修改会话或登录状态。
             var wan = typeof(BluetoothService).Assembly.GetType("UnlockServer.WanClient");
             var query = wan.GetMethod("QuerySessionLocked", BindingFlags.Static | BindingFlags.NonPublic);
