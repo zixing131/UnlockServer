@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -22,6 +23,8 @@ namespace UnlockServer
         public const string UninstallArg = "--uninstall-local-unlock";
         private const string ProviderRegistryPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\";
         private const string ProviderComKey = @"CLSID\" + ProviderGuid;
+        private const string CredentialStagePrefix = "local.cred.";
+        private const string CredentialStageSuffix = ".tmp";
 
         private static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "UnlockServer");
@@ -73,7 +76,8 @@ namespace UnlockServer
             if (HasSavedCredential() || File.Exists(GetSecureDllPath())) return true;
             try
             {
-                return RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid) ||
+                return FindCredentialStages(DataDir).Any() ||
+                    RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid) ||
                     RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid.Trim('{', '}')) ||
                     RegistryKeyExists(RegistryHive.ClassesRoot, ProviderComKey);
             }
@@ -157,7 +161,7 @@ namespace UnlockServer
                 var payload = domain + "\n" + user + "\n" + (password ?? "") + "\n" + sid;
                 var bytes = Encoding.UTF8.GetBytes(payload);
                 var protectedBytes = ProtectedData.Protect(bytes, null, DataProtectionScope.LocalMachine);
-                File.WriteAllBytes(CredPath, protectedBytes);
+                WriteCredentialAtomically(CredPath, protectedBytes);
                 LogHelper.WriteLine($"已保存本机解锁凭据: {domain}\\{user}");
                 return true;
             }
@@ -166,6 +170,57 @@ namespace UnlockServer
                 LogHelper.WriteLine($"保存本机解锁凭据失败: {ex.Message}");
                 return false;
             }
+        }
+
+        private static void WriteCredentialAtomically(string path, byte[] protectedBytes)
+        {
+            var stage = Path.Combine(Path.GetDirectoryName(path),
+                CredentialStagePrefix + Guid.NewGuid().ToString("N") + CredentialStageSuffix);
+            bool ownsStage = false;
+            try
+            {
+                using (var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    ownsStage = true;
+                    file.Write(protectedBytes, 0, protectedBytes.Length);
+                    file.Flush(true);
+                }
+
+                if (File.Exists(path))
+                    File.Replace(stage, path, null);
+                else
+                    File.Move(stage, path);
+                ownsStage = false;
+            }
+            finally
+            {
+                if (ownsStage)
+                    TryDeleteFile(stage);
+            }
+        }
+
+        private static IEnumerable<string> FindCredentialStages(string directory)
+        {
+            try
+            {
+                return Directory.GetFiles(directory, CredentialStagePrefix + "*" + CredentialStageSuffix)
+                    .Where(path =>
+                    {
+                        var name = Path.GetFileNameWithoutExtension(path);
+                        return string.Equals(Path.GetExtension(path), CredentialStageSuffix, StringComparison.OrdinalIgnoreCase) &&
+                            name.StartsWith(CredentialStagePrefix, StringComparison.OrdinalIgnoreCase) &&
+                            Guid.TryParseExact(name.Substring(CredentialStagePrefix.Length), "N", out _);
+                    });
+            }
+            catch (DirectoryNotFoundException) { return Array.Empty<string>(); }
+        }
+
+        private static bool TryRemoveCredentialFiles(string path)
+        {
+            var removed = TryDeleteFile(path);
+            foreach (var stage in FindCredentialStages(Path.GetDirectoryName(path)))
+                removed &= TryDeleteFile(stage);
+            return removed;
         }
 
         public static EventWaitHandle EnsurePulseEvent()
@@ -368,7 +423,7 @@ namespace UnlockServer
             {
                 var removed = UnregisterProvider();
                 removed &= RemoveLegacyProviderKey();
-                removed &= TryDeleteFile(CredPath);
+                removed &= TryRemoveCredentialFiles(CredPath);
                 TryDeleteFile(RequestPath);
                 TryDeleteFile(WarnPath);
                 TryDeleteFile(CancelPath);

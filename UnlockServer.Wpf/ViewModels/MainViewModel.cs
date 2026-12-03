@@ -260,6 +260,7 @@ namespace UnlockServer.ViewModels
 
                 var alreadyInstalled = LocalUnlock.IsProviderRegistered();
                 var needsInstall = !alreadyInstalled || LocalUnlock.IsProviderUpdateAvailable();
+                var enableLocalUnlock = !alreadyInstalled || !LocalUnlock.HasSavedCredential();
                 if (needsInstall)
                 {
                     var confirmation = alreadyInstalled
@@ -279,14 +280,15 @@ namespace UnlockServer.ViewModels
                 if (!SaveLocalCredential())
                     return;
 
+                if (enableLocalUnlock)
+                    Settings.UseLocalUnlock = true;
+                _autoSaveTimer.Stop();
                 PersistSettings(false, saveLocalCredential: false);
                 RefreshLocalUnlockStatus();
-                if (needsInstall)
-                {
-                    MessageDialog.ShowSuccess(alreadyInstalled
-                        ? "本机解锁组件和密码已更新。请重启 Windows 以加载新组件。"
-                        : "本机解锁已启用。之后靠近绑定设备即可自动解锁，无需远程服务。");
-                }
+                if (needsInstall && alreadyInstalled)
+                    MessageDialog.ShowSuccess("本机解锁组件和密码已更新。请重启 Windows 以加载新组件。");
+                else if (enableLocalUnlock)
+                    MessageDialog.ShowSuccess("本机解锁已启用。之后靠近绑定设备即可自动解锁，无需远程服务。");
                 else
                     MessageDialog.ShowSuccess("本机解锁凭据已更新。");
             }

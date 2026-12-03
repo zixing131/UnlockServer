@@ -189,6 +189,46 @@ class WindowsServiceSmoke
         finally { Directory.Delete(root, true); }
     }
 
+    static void CheckCredentialPublication()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-CredentialFileTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "local.cred");
+        var type = typeof(UnlockServer.LocalUnlock);
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var write = type.GetMethod("WriteCredentialAtomically", flags);
+        var remove = type.GetMethod("TryRemoveCredentialFiles", flags);
+        var before = new byte[] { 1, 2, 3, 4 };
+        var next = new byte[] { 5, 6 };
+        try
+        {
+            write.Invoke(null, new object[] { path, before });
+            Check(File.ReadAllBytes(path).SequenceEqual(before), "first save publishes the complete credential file");
+
+            var blocked = false;
+            using (var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try { write.Invoke(null, new object[] { path, next }); }
+                catch (TargetInvocationException ex) when (ex.InnerException is IOException) { blocked = true; }
+            }
+            Check(blocked && File.ReadAllBytes(path).SequenceEqual(before) && Directory.GetFiles(root).Length == 1,
+                "a blocked credential replacement preserves the previous bytes and removes the stage");
+
+            write.Invoke(null, new object[] { path, next });
+            Check(File.ReadAllBytes(path).SequenceEqual(next) && Directory.GetFiles(root).Length == 1,
+                "a retried replacement publishes the complete new credential file");
+
+            var orphan = Path.Combine(root, "local.cred." + Guid.NewGuid().ToString("N") + ".tmp");
+            var unrelated = Path.Combine(root, "local.cred.notes.tmp");
+            File.WriteAllBytes(orphan, before);
+            File.WriteAllText(unrelated, "test");
+            Check((bool)remove.Invoke(null, new object[] { path }) && !File.Exists(path) &&
+                !File.Exists(orphan) && File.Exists(unrelated),
+                "uninstall removes the published credential and orphaned stages");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     static void CheckUninstallCleanup()
     {
         var root = Path.Combine(Path.GetTempPath(), "UnlockServer-UninstallTest-" + Guid.NewGuid().ToString("N"));
@@ -312,6 +352,7 @@ class WindowsServiceSmoke
         {
             CheckLogging();
             CheckProviderUpdateComparison();
+            CheckCredentialPublication();
             CheckUninstallCleanup();
             CheckClickFeedbackSharing();
             CheckRequestProcessIsolation();
