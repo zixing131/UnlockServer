@@ -23,7 +23,8 @@ namespace System.Windows.Threading
             lock (queue) queue.Enqueue(action);
             return null;
         }
-        public bool CheckAccess() => true;
+        public bool HasAccess { get; set; } = true;
+        public bool CheckAccess() => HasAccess;
         public void Drain()
         {
             while (true)
@@ -68,8 +69,16 @@ namespace UnlockServer
     {
         public static int Locks, Unlocks, LockThread;
         public static Func<CancellationToken, bool> RemoteUnlock;
-        public static bool IsSessionLocked() => false;
-        public static void LockPc() { Locks++; LockThread = Environment.CurrentManagedThreadId; }
+        public static bool? SessionLocked;
+        public static Func<bool> LockRequest;
+        public static bool IsSessionLocked() => QueryCurrentSessionLocked() ?? false;
+        internal static bool? QueryCurrentSessionLocked() => SessionLocked;
+        public static bool LockPc()
+        {
+            Locks++;
+            LockThread = Environment.CurrentManagedThreadId;
+            return LockRequest?.Invoke() ?? true;
+        }
         public static bool UnlockPc(CancellationToken cancellation = default)
         {
             Unlocks++;

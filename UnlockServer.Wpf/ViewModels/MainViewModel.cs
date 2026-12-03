@@ -4,6 +4,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -128,7 +129,8 @@ namespace UnlockServer.ViewModels
 
         public bool CanUninstallLocalUnlock => LocalUnlock.HasLocalUnlockArtifacts();
 
-        public bool CanTestUnlock => LocalUnlock.IsProviderRegistered();
+        public bool CanTestUnlock => LocalUnlock.IsProviderRegistered() ||
+            WanClient.IsRemoteUnlockConfigured(Settings.ServerIp, Settings.ServerPort, Settings.Username, Settings.Password);
 
         public ICommand SearchDeviceCommand { get; }
         public ICommand LockScreenCommand { get; }
@@ -192,6 +194,12 @@ namespace UnlockServer.ViewModels
         {
             if (_suspendAutoSave) return;
             if (e.PropertyName == nameof(AppSettings.Devices)) return;
+            if (e.PropertyName == nameof(AppSettings.ServerIp) || e.PropertyName == nameof(AppSettings.ServerPort) ||
+                e.PropertyName == nameof(AppSettings.Username) || e.PropertyName == nameof(AppSettings.Password))
+            {
+                OnPropertyChanged(nameof(CanTestUnlock));
+                CommandManager.InvalidateRequerySuggested();
+            }
             if (e.PropertyName == nameof(AppSettings.AutoStart))
             {
                 var enabled = Settings.AutoStart;
@@ -399,7 +407,7 @@ namespace UnlockServer.ViewModels
 
                 if (!string.IsNullOrEmpty(Settings.Username) && !string.IsNullOrEmpty(Settings.Password))
                 {
-                    if (!SaveLocalCredential())
+                    if (LocalUnlock.IsProviderRegistered() && !SaveLocalCredential())
                         return;
                     if (!PersistSettings(saveLocalCredential: false))
                     {
@@ -411,6 +419,7 @@ namespace UnlockServer.ViewModels
                 if (_unlockManager == null)
                     InitializeUnlockManager();
 
+                _unlockManager.UnlockTestFinished = OnUnlockTestFinished;
                 if (!_unlockManager.BeginUnlockTest(5, out var error))
                 {
                     MessageDialog.ShowWarning(error);
@@ -418,7 +427,6 @@ namespace UnlockServer.ViewModels
                 }
 
                 StatusText = "解锁测试中";
-                _unlockManager.UnlockTestFinished = OnUnlockTestFinished;
             }
             catch (Exception ex)
             {
@@ -431,7 +439,9 @@ namespace UnlockServer.ViewModels
             if (IsMonitoring)
                 StatusText = "监控中";
             else
-                StatusText = ok ? "就绪" : "已锁定";
+                StatusText = WanClient.QueryCurrentSessionLocked() == true ? "已锁定" : "就绪";
+            if (!ok)
+                ToastService.Show("解锁测试未通过，请检查 Windows 锁屏和解锁组件状态。");
         }
 
         private void SearchDevice(object parameter)
@@ -543,8 +553,14 @@ namespace UnlockServer.ViewModels
                     _unlockManager.sessionSwitchClass.dolocking = true;
                     _unlockManager.sessionSwitchClass.isLockBySoft = true;
                 }
+                if (!WanClient.LockPc())
+                {
+                    if (_unlockManager?.sessionSwitchClass != null)
+                        _unlockManager.sessionSwitchClass.dolocking = false;
+                    MessageDialog.ShowWarning("Windows 未接受锁屏请求，请重试。");
+                    return;
+                }
                 _unlockManager?.MarkSoftwareLock();
-                WanClient.LockPc();
                 StatusText = "已锁定";
             }
             catch (Exception ex)
@@ -576,10 +592,7 @@ namespace UnlockServer.ViewModels
         private void ExitApplication(object parameter)
         {
             if (MessageDialog.ShowConfirm("是否退出程序？"))
-            {
-                StopMonitoring();
                 OnRequestExit?.Invoke(this, EventArgs.Empty);
-            }
         }
 
         public void Initialize()
@@ -603,7 +616,15 @@ namespace UnlockServer.ViewModels
             RefreshSetupHint();
         }
 
-        public void Cleanup() => StopMonitoring();
+        public Task CleanupAsync()
+        {
+            _autoSaveTimer.Stop();
+            _monitorVersion++;
+            IsMonitoring = false;
+            IsConnected = false;
+            StatusText = "正在退出";
+            return _unlockManager?.StopAndDrainAsync() ?? Task.CompletedTask;
+        }
 
         private void InitializeUnlockManager()
         {

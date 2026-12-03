@@ -28,12 +28,15 @@ class Program
     static void Reset()
     {
         Application.Current.Dispatcher.Drain();
+        Application.Current.Dispatcher.HasAccess = true;
         BluetoothService.Shared.Devices.Clear();
         BluetoothService.Shared.Stall = false;
         BluetoothService.Shared.Users = 0;
         BluetoothService.Shared.BluetoothType = 2;
         WanClient.Locks = WanClient.Unlocks = 0;
         WanClient.RemoteUnlock = null;
+        WanClient.LockRequest = null;
+        WanClient.SessionLocked = false;
         ToastService.Last = null;
         LocalUnlock.ClickUnlock = LocalUnlock.Available = false;
         LocalUnlock.UnlockResult = true;
@@ -186,6 +189,106 @@ class Program
             }
             FinishUnlock(manager);
             Assert(LocalUnlock.Hint == null, "a cancelled local result changed lock-screen feedback");
+        });
+        Test("exit waits for the cancelled worker to withdraw its local request", () =>
+        {
+            WithChannels((console, _) =>
+            {
+                var manager = Manager();
+                Nearby();
+                LocalUnlock.Available = LocalUnlock.ClickUnlock = true;
+                var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var request = console.PathFor("req");
+                LocalUnlock.LocalRequest = (_, token) => console.Request(() => entered.TrySetResult(true),
+                    _ => release.Task.GetAwaiter().GetResult(), cancellation: token);
+
+                Tick(manager);
+                Task shutdown = null;
+                try
+                {
+                    Assert(entered.Task.Wait(2000) && File.Exists(request), "the temporary request was not published");
+                    shutdown = manager.StopAndDrainAsync();
+                    Assert(!shutdown.IsCompleted, "exit finished before the worker could withdraw its request");
+                }
+                finally { release.TrySetResult(true); }
+                Assert(shutdown.Wait(3000) && !File.Exists(request), "exit finished with a live temporary request");
+            });
+        });
+        Test("unlock test fails when Windows accepts the lock request but never locks", () =>
+        {
+            var manager = Manager();
+            LocalUnlock.Available = true;
+            var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.UnlockTestFinished = ok => result.TrySetResult(ok);
+            Assert(manager.BeginUnlockTest(1, out _), "unlock test failed to start");
+            Assert(result.Task.Wait(7000) && !result.Task.Result && WanClient.Locks == 1 && LocalUnlock.Requests == 0,
+                "unlock test proceeded without a confirmed lock");
+        });
+        Test("unlock test verifies the transition from locked to unlocked", () =>
+        {
+            var manager = Manager();
+            LocalUnlock.Available = true;
+            WanClient.LockRequest = () => { WanClient.SessionLocked = true; return true; };
+            LocalUnlock.LocalRequest = (_, _) => { WanClient.SessionLocked = false; return true; };
+            var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.UnlockTestFinished = ok => result.TrySetResult(ok);
+            Assert(manager.BeginUnlockTest(1, out _), "unlock test failed to start");
+            Assert(result.Task.Wait(4000) && result.Task.Result && LocalUnlock.Requests == 1,
+                "unlock test did not confirm a real state transition in the simulated session");
+        });
+        Test("a remote-only unlock test dismisses any previous automatic countdown", () =>
+        {
+            var manager = Manager();
+            Tick(manager);
+            Application.Current.Dispatcher.Drain();
+            var warning = ToastService.Last;
+            Assert(warning != null && !warning.Dismissed, "no pending automatic countdown to dismiss");
+
+            WanClient.LockRequest = () => { WanClient.SessionLocked = true; return true; };
+            WanClient.RemoteUnlock = _ => { WanClient.SessionLocked = false; return true; };
+            var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.UnlockTestFinished = ok => result.TrySetResult(ok);
+            Assert(manager.BeginUnlockTest(1, out _), "remote-only test failed to start");
+            Application.Current.Dispatcher.Drain();
+            Assert(warning.Dismissed, "the previous automatic countdown survived the test");
+            Assert(result.Task.Wait(4000) && result.Task.Result && LocalUnlock.Requests == 0 && WanClient.Unlocks == 1,
+                "the remote-only test did not verify the simulated session transition");
+        });
+        Test("exit cancels an unlock test before it can send a request", () =>
+        {
+            var manager = Manager();
+            LocalUnlock.Available = true;
+            var locked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            WanClient.LockRequest = () => { WanClient.SessionLocked = true; locked.TrySetResult(true); return true; };
+            bool completed = false;
+            manager.UnlockTestFinished = _ => completed = true;
+            Assert(manager.BeginUnlockTest(5, out _) && locked.Task.Wait(2000), "the simulated lock did not complete");
+            Assert(manager.StopAndDrainAsync().Wait(2000) && LocalUnlock.Requests == 0 && !completed,
+                "an unlock test kept running after exit");
+        });
+        Test("a queued unlock test result cannot outlive a stop or a newer test", () =>
+        {
+            var manager = Manager();
+            var dispatcher = Application.Current.Dispatcher;
+            dispatcher.HasAccess = false;
+            WanClient.LockRequest = () => false;
+            int staleResults = 0;
+            manager.UnlockTestFinished = _ => staleResults++;
+            Assert(manager.BeginUnlockTest(1, out _), "test did not start before stop");
+            Assert(((Task)Get(manager, "_unlockTestWorker")).Wait(2000), "test did not queue its result before stop");
+            manager.Stop();
+            dispatcher.Drain();
+            Assert(staleResults == 0, "a queued test result was delivered after stop");
+
+            Assert(manager.BeginUnlockTest(1, out _), "first test did not start");
+            Assert(((Task)Get(manager, "_unlockTestWorker")).Wait(2000), "first test did not queue its result");
+            int currentResults = 0;
+            manager.UnlockTestFinished = _ => currentResults++;
+            Assert(manager.BeginUnlockTest(1, out _), "second test did not start");
+            Assert(((Task)Get(manager, "_unlockTestWorker")).Wait(2000), "second test did not queue its result");
+            dispatcher.Drain();
+            Assert(staleResults == 0 && currentResults == 1, "the dispatcher did not keep only the current test result");
         });
         Test("a new console click waits for cancellation of its predecessor", () =>
         {

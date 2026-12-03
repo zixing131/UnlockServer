@@ -20,8 +20,9 @@ namespace UnlockServer
 
         #region Win32 API
 
-        [DllImport("user32.dll")]
-        private static extern void LockWorkStation();
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LockWorkStation();
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
@@ -150,9 +151,12 @@ namespace UnlockServer
         public static bool isConfigVal()
         {
             var config = GetConfig();
-            return config.Port > 0 && !string.IsNullOrEmpty(config.Host) &&
-                !string.IsNullOrEmpty(config.Username) && !string.IsNullOrEmpty(config.Password);
+            return IsRemoteUnlockConfigured(config.Host, config.Port, config.Username, config.Password);
         }
+
+        internal static bool IsRemoteUnlockConfigured(string host, int port, string username, string password) =>
+            port > 0 && !string.IsNullOrEmpty(host) &&
+            !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password);
 
         /// <summary>
         /// 仅探测解锁服务端口是否可连，不发送凭据。
@@ -252,12 +256,14 @@ namespace UnlockServer
         /// <summary>
         /// 锁定电脑
         /// </summary>
-        public static void LockPc()
+        public static bool LockPc()
         {
 #if DEBUG
             LogHelper.WriteLine("调用锁定设备功能");
 #endif
-            LockWorkStation();
+            if (LockWorkStation()) return true;
+            LogHelper.WriteLine($"Windows 未接受锁屏请求，错误码: {Marshal.GetLastWin32Error()}");
+            return false;
         }
 
         /// <summary>
@@ -265,7 +271,9 @@ namespace UnlockServer
         /// </summary>
         public static uint CurrentSessionId => (uint)Process.GetCurrentProcess().SessionId;
 
-        public static bool IsSessionLocked() => QuerySessionLocked(CurrentSessionId) ?? false;
+        public static bool IsSessionLocked() => QueryCurrentSessionLocked() ?? false;
+
+        internal static bool? QueryCurrentSessionLocked() => QuerySessionLocked(CurrentSessionId);
 
         internal static bool? QuerySessionLocked(uint sessionId)
         {

@@ -525,11 +525,42 @@ class WindowsServiceSmoke
         }
     }
 
-    static bool RequestInTestSession(string directory, Action pulse, Action<int> delay)
+    static bool RequestInTestSession(string directory, Action pulse, Action<int> delay,
+        CancellationToken cancellation = default)
     {
         var type = typeof(BluetoothService).Assembly.GetType("UnlockServer.SessionUnlockChannel", true);
         var channel = Activator.CreateInstance(type, directory, 7u);
-        return (bool)type.GetMethod("Request").Invoke(channel, new object[] { pulse, delay, 1, CancellationToken.None });
+        return (bool)type.GetMethod("Request").Invoke(channel, new object[] { pulse, delay, 1, cancellation });
+    }
+
+    static void CheckRequestCleanupDuringRead()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-WithdrawTest-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "unlock.7.req");
+        Task release = Task.CompletedTask;
+        try
+        {
+            using (var cancellation = new CancellationTokenSource())
+            {
+                var completed = RequestInTestSession(root, () =>
+                {
+                    // Model the brief read handle held by the Windows component.
+                    var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    cancellation.Cancel();
+                    release = Task.Run(async () =>
+                    {
+                        await Task.Delay(25).ConfigureAwait(false);
+                        reader.Dispose();
+                    });
+                }, null, cancellation.Token);
+                Check(!completed && !File.Exists(path), "withdrawal retries a temporary Windows read lock");
+            }
+        }
+        finally
+        {
+            release.GetAwaiter().GetResult();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
     }
 
     static void CheckRequestProcessIsolation()
@@ -594,6 +625,7 @@ class WindowsServiceSmoke
             CheckUninstallCleanup();
             CheckClickFeedbackSharing();
             CheckRequestProcessIsolation();
+            CheckRequestCleanupDuringRead();
             // 只读核验真实 Windows 会话查询，不修改会话或登录状态。
             var wan = typeof(BluetoothService).Assembly.GetType("UnlockServer.WanClient");
             var query = wan.GetMethod("QuerySessionLocked", BindingFlags.Static | BindingFlags.NonPublic);

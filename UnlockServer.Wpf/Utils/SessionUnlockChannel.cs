@@ -154,13 +154,31 @@ namespace UnlockServer
             finally
             {
                 // 退出等待时撤回自己的请求，避免锁屏组件稍后提交过期请求。
+                WithdrawRequest(request, token);
+            }
+        }
+
+        private static void WithdrawRequest(string request, string token)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
                 try
                 {
-                    if (File.Exists(request) && File.ReadAllText(request).Trim() == token)
+                    if (File.ReadAllText(request).Trim() == token)
                         File.Delete(request);
+                    return;
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                catch (FileNotFoundException) { return; }
+                catch (DirectoryNotFoundException) { return; }
+                catch (IOException ex) when (attempt < 4 && ((ex.HResult & 0xffff) == 32 || (ex.HResult & 0xffff) == 33))
+                {
+                    Thread.Sleep(25);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    LogHelper.WriteLine($"撤回本机解锁请求失败: {ex.Message}");
+                    return;
+                }
             }
         }
     }

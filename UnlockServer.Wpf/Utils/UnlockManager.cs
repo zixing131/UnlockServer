@@ -41,6 +41,8 @@ namespace UnlockServer
         private CancellationTokenSource _monitorCancellation;
         private CancellationTokenSource _unlockRequestCancellation;
         private Task _unlockWorker = Task.CompletedTask;
+        private CancellationTokenSource _unlockTestCancellation;
+        private Task _unlockTestWorker = Task.CompletedTask;
         private bool _ownsScan;
 
         private int locktimecount;
@@ -73,6 +75,7 @@ namespace UnlockServer
         private long _lastTickLog = NoTimestamp;
         private bool _combinedInRange;
         private volatile bool _unlockTestRunning;
+        private volatile int _unlockTestVersion;
         private long _lastSoftwareLockTime = NoTimestamp;
         private long _suppressLockUntil = NoTimestamp;
         private enum PendingKind { None, Lock, Unlock }
@@ -222,19 +225,33 @@ namespace UnlockServer
         public void Stop()
         {
             lock (lockLock)
+                StopCore();
+        }
+
+        public Task StopAndDrainAsync()
+        {
+            lock (lockLock)
             {
-                _monitorCancellation?.Cancel();
-                _monitorCancellation = null;
-                CancelUnlockRequest();
-                DismissPending();
-                sessionSwitchClass?.Close();
-                if (_ownsScan)
-                {
-                    _ownsScan = false;
-                    _bluetooth?.RemoveScanUser();
-                }
-                LogHelper.WriteLine("解锁监控已停止");
+                StopCore();
+                return Task.WhenAll(_unlockWorker, _unlockTestWorker);
             }
+        }
+
+        private void StopCore()
+        {
+            _monitorCancellation?.Cancel();
+            _monitorCancellation = null;
+            CancelUnlockRequest();
+            _unlockTestVersion++;
+            _unlockTestCancellation?.Cancel();
+            DismissPending();
+            sessionSwitchClass?.Close();
+            if (_ownsScan)
+            {
+                _ownsScan = false;
+                _bluetooth?.RemoveScanUser();
+            }
+            LogHelper.WriteLine("解锁监控已停止");
         }
 
         public void ApplyRuntimeSettings(int threshold, int hysteresis, int timeout, int lockSec, int unlockSec,
@@ -731,11 +748,18 @@ namespace UnlockServer
             }));
         }
 
-        private void DoLock()
+        private bool DoLock()
         {
-            MarkSoftwareLock();
-            WanClient.LockPc();
-            LogHelper.WriteLine("已执行锁屏");
+            if (WanClient.LockPc())
+            {
+                MarkSoftwareLock();
+                LogHelper.WriteLine("已请求锁屏");
+                return true;
+            }
+            lastLockTime = _getTimestamp();
+            if (sessionSwitchClass != null)
+                sessionSwitchClass.dolocking = false;
+            return false;
         }
 
         private static bool Unlock(uint? targetSession, bool preferLocal, CancellationToken cancellation)
@@ -823,70 +847,134 @@ namespace UnlockServer
 
         public bool BeginUnlockTest(int delaySeconds, out string error)
         {
-            error = null;
-            if (_unlockTestRunning)
-            {
-                error = "已有解锁测试在进行。";
-                return false;
-            }
-
-            if (!LocalUnlock.CanUnlock() && !WanClient.isConfigVal())
-            {
-                error = "请先启用本机解锁，或配置远程解锁服务。";
-                return false;
-            }
-
-            if (sessionSwitchClass == null)
-                sessionSwitchClass = new SessionSwitchClass();
-
-            sessionSwitchClass.dolocking = true;
-            sessionSwitchClass.isLockBySoft = true;
-            _unlockTestRunning = true;
-            Task previousUnlock;
             lock (lockLock)
             {
-                CancelUnlockRequest();
-                previousUnlock = _unlockWorker;
-            }
+                error = null;
+                if (_unlockTestRunning)
+                {
+                    error = "已有解锁测试在进行。";
+                    return false;
+                }
 
-            var wait = delaySeconds > 0 ? delaySeconds : 5;
-            Task.Run(async () =>
+                if (!LocalUnlock.CanUnlock() && !WanClient.isConfigVal())
+                {
+                    error = "请先启用本机解锁，或配置远程解锁服务。";
+                    return false;
+                }
+
+                if (WanClient.QueryCurrentSessionLocked() != false)
+                {
+                    error = "无法确认当前会话处于已解锁状态，请在桌面上重试。";
+                    return false;
+                }
+
+                var session = sessionSwitchClass ?? (sessionSwitchClass = new SessionSwitchClass());
+                CancelUnlockRequest();
+                DismissPending();
+                var previous = _unlockWorker;
+                var request = new CancellationTokenSource();
+                _unlockTestCancellation = request;
+                _unlockTestRunning = true;
+                var version = ++_unlockTestVersion;
+                var wait = delaySeconds > 0 ? delaySeconds : 5;
+                var completed = UnlockTestFinished;
+                _unlockTestWorker = Task.Run(() => RunUnlockTestAsync(session, previous, wait, request, version, completed));
+                return true;
+            }
+        }
+
+        private async Task RunUnlockTestAsync(SessionSwitchClass session, Task previousUnlock,
+            int delaySeconds, CancellationTokenSource request, int version, Action<bool> completed)
+        {
+            using (request)
             {
+                var cancellation = request.Token;
                 bool ok = false;
                 try
                 {
-                    _bluetooth?.NotifySessionLocked();
-                    DoLock();
-                    await Task.Delay(TimeSpan.FromSeconds(wait)).ConfigureAwait(false);
                     await previousUnlock.ConfigureAwait(false);
                     lock (lockLock)
                     {
-                        sessionSwitchClass.dounlocking = true;
+                        cancellation.ThrowIfCancellationRequested();
+                        if (WanClient.QueryCurrentSessionLocked() != false)
+                        {
+                            LogHelper.WriteLine("解锁测试中止：开始前无法确认会话已解锁。");
+                            return;
+                        }
+                        session.dolocking = true;
+                        session.isLockBySoft = true;
+                        if (!DoLock()) return;
+                    }
+
+                    if (!await WaitForSessionStateAsync(true, cancellation).ConfigureAwait(false))
+                    {
+                        LogHelper.WriteLine("解锁测试中止：Windows 未确认锁屏。");
+                        return;
+                    }
+
+                    await Task.Delay(TimeSpan.FromSeconds(delaySeconds), cancellation).ConfigureAwait(false);
+                    lock (lockLock)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (WanClient.QueryCurrentSessionLocked() != true)
+                        {
+                            LogHelper.WriteLine("解锁测试中止：测试解锁前无法确认会话仍处于锁定状态。");
+                            return;
+                        }
+                        session.dounlocking = true;
                         lastUnLockTime = _getTimestamp();
                         _deviceEnteredTime = null;
                     }
-                    ok = Unlock(null, true, CancellationToken.None);
-                    LogHelper.WriteLine($"解锁测试结果: {ok}");
+                    ok = Unlock(null, true, cancellation) &&
+                        await WaitForSessionStateAsync(false, cancellation).ConfigureAwait(false);
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (Exception ex)
                 {
                     LogHelper.WriteLine($"解锁测试失败: {ex.Message}");
                 }
                 finally
                 {
-                    _unlockTestRunning = false;
-                    var done = UnlockTestFinished;
-                    if (done != null)
+                    lock (lockLock)
                     {
+                        if (!ok)
+                        {
+                            session.dolocking = false;
+                            session.dounlocking = false;
+                        }
+                        _unlockTestCancellation = null;
+                        _unlockTestRunning = false;
+                    }
+
+                    if (!cancellation.IsCancellationRequested && completed != null)
+                    {
+                        LogHelper.WriteLine($"解锁测试结果: {ok}");
+                        void PublishResult()
+                        {
+                            if (version == _unlockTestVersion)
+                                completed(ok);
+                        }
+
                         var dispatcher = Application.Current?.Dispatcher;
                         if (dispatcher != null && !dispatcher.CheckAccess())
-                            _ = dispatcher.BeginInvoke(new Action(() => done(ok)));
+                            _ = dispatcher.BeginInvoke(new Action(PublishResult));
                         else
-                            done(ok);
+                            PublishResult();
                     }
                 }
-            });
-            return true;
+            }
+        }
+
+        private static async Task<bool> WaitForSessionStateAsync(bool locked, CancellationToken cancellation)
+        {
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (WanClient.QueryCurrentSessionLocked() == locked) return true;
+                await Task.Delay(100, cancellation).ConfigureAwait(false);
+            }
+            return false;
         }
     }
 }
