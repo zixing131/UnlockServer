@@ -239,7 +239,7 @@ namespace UnlockServer
         {
             try
             {
-                var data = "{\"oriMac\":\"\",\"username\":\"" + username + "\",\"passwd\":\"" + pwd + "\"}";
+                var data = RemoteUnlockPayload.Serialize(username, pwd);
                 return SslTcpClient.RunClient(ip, port, data, cancellation);
             }
             catch (Exception ex)

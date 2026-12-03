@@ -112,6 +112,7 @@
       <HintPath>..\packages\InTheHand.Net.Bluetooth.4.0.30\lib\net461\InTheHand.Net.Bluetooth.dll</HintPath>
     </Reference>
     <Reference Include="System" />
+    <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Core" />
     <Reference Include="System.Management, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a, processorArchitecture=MSIL">
       <SpecificVersion>False</SpecificVersion>
@@ -155,6 +156,9 @@
     <Compile Include="Beans\MybluetoothDevice.cs" />
     <Compile Include="Utils\LogHelper.cs" />
     <Compile Include="Utils\OperateIniFile.cs" />
+    <Compile Include="..\UnlockServer.Wpf\Utils\RemoteUnlockPayload.cs">
+      <Link>Utils\RemoteUnlockPayload.cs</Link>
+    </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Utils\SessionSwitchClass.cs" />

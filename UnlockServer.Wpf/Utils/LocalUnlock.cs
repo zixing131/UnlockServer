@@ -321,17 +321,18 @@ namespace UnlockServer
                 Pulse();
         }
 
-        public static bool RequestUnlock(uint? targetSessionId = null)
+        public static bool RequestUnlock(uint? targetSessionId = null, CancellationToken cancellation = default)
         {
             var sessionId = targetSessionId ?? WanClient.CurrentSessionId;
             try
             {
-                if (!CanUnlock() || sessionId == uint.MaxValue) return false;
+                if (cancellation.IsCancellationRequested || !CanUnlock() || sessionId == uint.MaxValue) return false;
                 if (targetSessionId.HasValue && sessionId != WanClient.WTSGetActiveConsoleSessionId())
                     return false;
 
                 LogHelper.WriteLine($"请求本机解锁：进程会话 {WanClient.CurrentSessionId}，目标会话 {sessionId}");
-                var ok = Channel(sessionId).Request(Pulse);
+                var ok = Channel(sessionId).Request(Pulse, cancellation: cancellation);
+                if (cancellation.IsCancellationRequested) return false;
                 LogHelper.WriteLine(ok ? $"会话 {sessionId} 已确认解锁" :
                     $"会话 {sessionId} 未确认解锁：认证失败或等待超时；请确认主程序与锁屏组件均已更新并重新加载");
                 return ok;

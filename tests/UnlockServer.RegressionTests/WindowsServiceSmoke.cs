@@ -529,7 +529,7 @@ class WindowsServiceSmoke
     {
         var type = typeof(BluetoothService).Assembly.GetType("UnlockServer.SessionUnlockChannel", true);
         var channel = Activator.CreateInstance(type, directory, 7u);
-        return (bool)type.GetMethod("Request").Invoke(channel, new object[] { pulse, delay, 1 });
+        return (bool)type.GetMethod("Request").Invoke(channel, new object[] { pulse, delay, 1, CancellationToken.None });
     }
 
     static void CheckRequestProcessIsolation()

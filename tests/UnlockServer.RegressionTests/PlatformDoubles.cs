@@ -18,7 +18,11 @@ namespace System.Windows.Threading
     public class Dispatcher
     {
         private readonly Queue<Action> queue = new Queue<Action>();
-        public void BeginInvoke(Action action) { lock (queue) queue.Enqueue(action); }
+        public object BeginInvoke(Action action)
+        {
+            lock (queue) queue.Enqueue(action);
+            return null;
+        }
         public bool CheckAccess() => true;
         public void Drain()
         {
@@ -82,12 +86,13 @@ namespace UnlockServer
         public static uint? RequestedSession, HintSession;
         public static string Hint;
         public static int Requests;
+        public static Func<uint?, CancellationToken, bool> LocalRequest;
         public static bool CanUnlock() => Available;
-        public static bool RequestUnlock(uint? targetSession = null)
+        public static bool RequestUnlock(uint? targetSession = null, CancellationToken cancellation = default)
         {
             Requests++;
             RequestedSession = targetSession;
-            return UnlockResult;
+            return LocalRequest?.Invoke(targetSession, cancellation) ?? UnlockResult;
         }
         public static bool ConsumeUnlockNow(out uint sessionId, out Guid clickId)
         {

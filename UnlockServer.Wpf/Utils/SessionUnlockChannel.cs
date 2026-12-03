@@ -102,8 +102,10 @@ namespace UnlockServer
             catch (UnauthorizedAccessException) { return false; }
         }
 
-        public bool Request(Action pulse, Action<int> delay = null, int attempts = 50)
+        public bool Request(Action pulse, Action<int> delay = null, int attempts = 50,
+            CancellationToken cancellation = default)
         {
+            if (cancellation.IsCancellationRequested) return false;
             Directory.CreateDirectory(_directory);
             FileStream requestLock;
             try
@@ -115,11 +117,12 @@ namespace UnlockServer
             catch (IOException) { return false; }
 
             using (requestLock)
-                return RequestCore(pulse, delay ?? Thread.Sleep, attempts);
+                return RequestCore(pulse, delay, attempts, cancellation);
         }
 
-        private bool RequestCore(Action pulse, Action<int> delay, int attempts)
+        private bool RequestCore(Action pulse, Action<int> delay, int attempts, CancellationToken cancellation)
         {
+            if (cancellation.IsCancellationRequested) return false;
             var token = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
             var request = PathFor("req");
             var result = PathFor("result");
@@ -129,8 +132,17 @@ namespace UnlockServer
                 File.WriteAllText(request, token, Encoding.ASCII);
                 for (int i = 0; i < attempts; i++)
                 {
+                    if (cancellation.IsCancellationRequested) return false;
                     pulse();
-                    delay(400);
+                    if (delay == null)
+                    {
+                        if (cancellation.WaitHandle.WaitOne(400)) return false;
+                    }
+                    else
+                    {
+                        delay(400);
+                        if (cancellation.IsCancellationRequested) return false;
+                    }
                     string reply;
                     try { reply = File.ReadAllText(result).Trim(); }
                     catch (IOException) { continue; }
@@ -141,7 +153,7 @@ namespace UnlockServer
             }
             finally
             {
-                // 超时后撤回自己的请求，避免稍后锁屏组件恢复时意外执行。
+                // 退出等待时撤回自己的请求，避免锁屏组件稍后提交过期请求。
                 try
                 {
                     if (File.Exists(request) && File.ReadAllText(request).Trim() == token)

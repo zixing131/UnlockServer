@@ -17,5 +17,6 @@
     <Compile Include="PlatformDoubles.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="../../UnlockServer.Wpf/Utils/SessionUnlockChannel.cs" Link="SessionUnlockChannel.cs" />
+    <Compile Include="../../UnlockServer.Wpf/Utils/RemoteUnlockPayload.cs" Link="RemoteUnlockPayload.cs" />
   </ItemGroup>
 </Project>

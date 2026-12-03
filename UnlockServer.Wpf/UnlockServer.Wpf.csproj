@@ -134,6 +134,7 @@
     <Compile Include="Utils\SessionUnlockChannel.cs" />
     <Compile Include="Utils\LogHelper.cs" />
     <Compile Include="Utils\OperateIniFile.cs" />
+    <Compile Include="Utils\RemoteUnlockPayload.cs" />
     <Compile Include="Utils\SessionSwitchClass.cs" />
     <Compile Include="Utils\SslTcpClient.cs" />
     <Compile Include="Utils\UnlockManager.cs" />
