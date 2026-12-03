@@ -189,6 +189,71 @@ class WindowsServiceSmoke
         finally { Directory.Delete(root, true); }
     }
 
+    static void CheckProviderPublication()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-PublishTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var packaged = Path.Combine(root, "packaged.bin");
+            var installed = Path.Combine(root, "installed.bin");
+            File.WriteAllText(packaged, "new bundle");
+            File.WriteAllText(installed, "old bundle");
+            var publish = typeof(UnlockServer.LocalUnlock).GetMethod("PublishProviderDll", BindingFlags.Static | BindingFlags.NonPublic);
+            Action fail = () => throw new UnauthorizedAccessException("Injected preparation failure");
+            foreach (var failBeforeRegistration in new[] { true, false })
+            {
+                bool registered = false;
+                bool reportedFailure = false;
+                Action<string> secure = _ => { if (failBeforeRegistration) fail(); };
+                Action register = () => { registered = true; fail(); };
+                try { publish.Invoke(null, new object[] { packaged, installed, secure, register }); }
+                catch (TargetInvocationException ex) when (ex.InnerException is UnauthorizedAccessException) { reportedFailure = true; }
+                Check(reportedFailure && registered != failBeforeRegistration &&
+                    File.ReadAllText(installed) == "old bundle" && Directory.GetFiles(root).Length == 2,
+                    failBeforeRegistration ? "permission failure preserves the old component" : "registration failure preserves the old component");
+            }
+
+            Action checkExisting = () => Check(File.ReadAllText(installed) == "old bundle",
+                "the old component remains available during registration");
+            publish.Invoke(null, new object[] { packaged, installed, (Action<string>)(_ => { }), checkExisting });
+            Check(File.ReadAllText(installed) == "new bundle" && Directory.GetFiles(root).Length == 2,
+                "successful preparation publishes the complete new component");
+            var orphan = installed + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(orphan, "interrupted bundle");
+            var remove = typeof(UnlockServer.LocalUnlock).GetMethod("TryRemovePublishedFiles", BindingFlags.Static | BindingFlags.NonPublic);
+            Check((bool)remove.Invoke(null, new object[] { installed }) && !File.Exists(installed) && !File.Exists(orphan),
+                "uninstall also removes an interrupted component stage");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    static void CheckIniWriteFailure()
+    {
+        var path = Path.GetTempFileName();
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var iniPath = typeof(UnlockServer.OperateIniFile).GetField("_iniFileName", flags);
+        var originalPath = iniPath.GetValue(null);
+        try
+        {
+            iniPath.SetValue(null, path);
+            var settings = new AppSettings { ServerIp = "127.0.0.1", Username = "test", Password = "", UseLocalUnlock = false };
+            var save = typeof(ConfigService).GetMethod("SaveIniSettings", flags);
+            Check((bool)save.Invoke(null, new object[] { settings }), "writable INI accepts settings");
+            File.SetAttributes(path, FileAttributes.ReadOnly);
+            settings.UseLocalUnlock = true;
+            Check(!(bool)save.Invoke(null, new object[] { settings }) &&
+                UnlockServer.OperateIniFile.ReadIniInt("setting", "localunlock", -1) == 0,
+                "the Windows INI write failure is reported and the previous preference is retained");
+        }
+        finally
+        {
+            iniPath.SetValue(null, originalPath);
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Delete(path);
+        }
+    }
+
     static void CheckCredentialPublication()
     {
         var root = Path.Combine(Path.GetTempPath(), "UnlockServer-CredentialFileTest-" + Guid.NewGuid().ToString("N"));
@@ -197,7 +262,7 @@ class WindowsServiceSmoke
         var type = typeof(UnlockServer.LocalUnlock);
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
         var write = type.GetMethod("WriteCredentialAtomically", flags);
-        var remove = type.GetMethod("TryRemoveCredentialFiles", flags);
+        var remove = type.GetMethod("TryRemovePublishedFiles", flags);
         var before = new byte[] { 1, 2, 3, 4 };
         var next = new byte[] { 5, 6 };
         try
@@ -352,6 +417,8 @@ class WindowsServiceSmoke
         {
             CheckLogging();
             CheckProviderUpdateComparison();
+            CheckProviderPublication();
+            CheckIniWriteFailure();
             CheckCredentialPublication();
             CheckUninstallCleanup();
             CheckClickFeedbackSharing();

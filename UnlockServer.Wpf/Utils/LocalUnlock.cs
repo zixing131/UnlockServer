@@ -23,8 +23,7 @@ namespace UnlockServer
         public const string UninstallArg = "--uninstall-local-unlock";
         private const string ProviderRegistryPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\";
         private const string ProviderComKey = @"CLSID\" + ProviderGuid;
-        private const string CredentialStagePrefix = "local.cred.";
-        private const string CredentialStageSuffix = ".tmp";
+        private const string StageSuffix = ".tmp";
 
         private static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "UnlockServer");
@@ -73,10 +72,11 @@ namespace UnlockServer
 
         internal static bool HasLocalUnlockArtifacts()
         {
-            if (HasSavedCredential() || File.Exists(GetSecureDllPath())) return true;
+            var installed = GetSecureDllPath();
+            if (HasSavedCredential() || File.Exists(installed)) return true;
             try
             {
-                return FindCredentialStages(DataDir).Any() ||
+                return FindFileStages(CredPath).Any() || FindFileStages(installed).Any() ||
                     RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid) ||
                     RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid.Trim('{', '}')) ||
                     RegistryKeyExists(RegistryHive.ClassesRoot, ProviderComKey);
@@ -174,8 +174,7 @@ namespace UnlockServer
 
         private static void WriteCredentialAtomically(string path, byte[] protectedBytes)
         {
-            var stage = Path.Combine(Path.GetDirectoryName(path),
-                CredentialStagePrefix + Guid.NewGuid().ToString("N") + CredentialStageSuffix);
+            var stage = CreateStagePath(path);
             bool ownsStage = false;
             try
             {
@@ -199,26 +198,29 @@ namespace UnlockServer
             }
         }
 
-        private static IEnumerable<string> FindCredentialStages(string directory)
+        private static string CreateStagePath(string path) => path + "." + Guid.NewGuid().ToString("N") + StageSuffix;
+
+        private static IEnumerable<string> FindFileStages(string destination)
         {
+            var prefix = Path.GetFileName(destination) + ".";
             try
             {
-                return Directory.GetFiles(directory, CredentialStagePrefix + "*" + CredentialStageSuffix)
+                return Directory.GetFiles(Path.GetDirectoryName(destination), prefix + "*" + StageSuffix)
                     .Where(path =>
                     {
                         var name = Path.GetFileNameWithoutExtension(path);
-                        return string.Equals(Path.GetExtension(path), CredentialStageSuffix, StringComparison.OrdinalIgnoreCase) &&
-                            name.StartsWith(CredentialStagePrefix, StringComparison.OrdinalIgnoreCase) &&
-                            Guid.TryParseExact(name.Substring(CredentialStagePrefix.Length), "N", out _);
+                        return string.Equals(Path.GetExtension(path), StageSuffix, StringComparison.OrdinalIgnoreCase) &&
+                            name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                            Guid.TryParseExact(name.Substring(prefix.Length), "N", out _);
                     });
             }
             catch (DirectoryNotFoundException) { return Array.Empty<string>(); }
         }
 
-        private static bool TryRemoveCredentialFiles(string path)
+        private static bool TryRemovePublishedFiles(string path)
         {
             var removed = TryDeleteFile(path);
-            foreach (var stage in FindCredentialStages(Path.GetDirectoryName(path)))
+            foreach (var stage in FindFileStages(path))
                 removed &= TryDeleteFile(stage);
             return removed;
         }
@@ -423,7 +425,7 @@ namespace UnlockServer
             {
                 var removed = UnregisterProvider();
                 removed &= RemoveLegacyProviderKey();
-                removed &= TryRemoveCredentialFiles(CredPath);
+                removed &= TryRemovePublishedFiles(CredPath);
                 TryDeleteFile(RequestPath);
                 TryDeleteFile(WarnPath);
                 TryDeleteFile(CancelPath);
@@ -447,7 +449,7 @@ namespace UnlockServer
                 TryDeleteFile(Path.Combine(DataDir, "provider.log"));
 
                 var dest = GetSecureDllPath();
-                removed &= TryDeleteFile(dest);
+                removed &= TryRemovePublishedFiles(dest);
                 try
                 {
                     var dir = Path.GetDirectoryName(dest);
@@ -499,6 +501,7 @@ namespace UnlockServer
 
         public static int RunElevatedInstall()
         {
+            bool hadProviderKey = false, hadComKey = false, registrationAttempted = false;
             try
             {
                 var dll = FindProviderDll();
@@ -513,19 +516,50 @@ namespace UnlockServer
 
                 var dest = GetSecureDllPath();
                 Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                File.Copy(dll, dest, true);
-                ProtectDllAcl(dest);
-
-                RegisterProvider(dest);
-                RemoveLegacyProviderKey();
+                hadProviderKey = RegistryKeyExists(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid);
+                hadComKey = RegistryKeyExists(RegistryHive.ClassesRoot, ProviderComKey);
                 EnsurePulseEvent();
+                PublishProviderDll(dll, dest, ProtectDllAcl, () =>
+                {
+                    registrationAttempted = true;
+                    RegisterProvider(dest);
+                });
+
+                RemoveLegacyProviderKey();
                 LogHelper.WriteLine("本机解锁组件已注册: " + dest);
                 return 0;
             }
             catch (Exception ex)
             {
+                if (registrationAttempted)
+                {
+                    if (!hadProviderKey)
+                        TryDeleteRegistryTree(RegistryHive.LocalMachine, ProviderRegistryPath + ProviderGuid);
+                    if (!hadComKey)
+                        TryDeleteRegistryTree(RegistryHive.ClassesRoot, ProviderComKey);
+                }
                 LogHelper.WriteLine($"安装本机解锁失败: {ex.Message}");
                 return 1;
+            }
+        }
+
+        private static void PublishProviderDll(string packaged, string installed, Action<string> secureStage, Action register)
+        {
+            var stage = CreateStagePath(installed);
+            try
+            {
+                File.Copy(packaged, stage, false);
+                secureStage(stage);
+                // Keep the installed file available until permissions and registration are ready.
+                register();
+                if (File.Exists(installed))
+                    File.Replace(stage, installed, null);
+                else
+                    File.Move(stage, installed);
+            }
+            finally
+            {
+                TryDeleteFile(stage);
             }
         }
 
