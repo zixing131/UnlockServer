@@ -5,8 +5,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 using UnlockServer.Models;
 using UnlockServer.Services;
@@ -193,6 +197,49 @@ class WindowsServiceSmoke
         }
     }
 
+    static void CheckAutoStartPaths()
+    {
+        var compare = typeof(UnlockServer.AutoStartHelper).GetMethod("MatchesExecutable", BindingFlags.Static | BindingFlags.NonPublic);
+        var root = Path.GetTempPath();
+        var previous = Path.Combine(root, "old", "UnlockServer.exe");
+        var current = Path.Combine(root, "new", "UnlockServer.exe");
+        Check(!(bool)compare.Invoke(null, new object[] { previous, current }),
+            "an autostart task pointing to an old installation is not current");
+        Check((bool)compare.Invoke(null, new object[] { "\"" + current.ToUpperInvariant() + "\"", current }),
+            "an equivalent quoted Windows executable path matches the current installation");
+    }
+
+    static void CheckRemoteUnlockTimeout()
+    {
+        var run = typeof(UnlockServer.SslTcpClient).GetMethod("RunClientAsync", BindingFlags.Static | BindingFlags.NonPublic);
+        foreach (var cancelManually in new[] { false, true })
+        {
+            var endpoint = new TcpListener(IPAddress.Loopback, 0);
+            endpoint.Start();
+            try
+            {
+                using (var cancellation = new CancellationTokenSource())
+                {
+                    var accepted = endpoint.AcceptTcpClientAsync();
+                    var timeout = TimeSpan.FromSeconds(cancelManually ? 20 : 1);
+                    var request = (Task<bool>)run.Invoke(null, new object[]
+                    {
+                        "127.0.0.1", ((IPEndPoint)endpoint.LocalEndpoint).Port, "", cancellation.Token, timeout
+                    });
+                    if (!accepted.Wait(4000)) throw new Exception("the synthetic endpoint did not accept a connection");
+                    using (accepted.Result)
+                    {
+                        if (cancelManually) cancellation.Cancel();
+                        Check(request.Wait(4000) && !request.Result, cancelManually
+                            ? "cancellation releases a remote request waiting for its handshake"
+                            : "the remote deadline includes a stalled handshake");
+                    }
+                }
+            }
+            finally { endpoint.Stop(); }
+        }
+    }
+
     static void CheckProviderUpdateComparison()
     {
         var root = Path.Combine(Path.GetTempPath(), "UnlockServer-UpdateTest-" + Guid.NewGuid().ToString("N"));
@@ -268,6 +315,7 @@ class WindowsServiceSmoke
         var originalIniPath = iniPath.GetValue(null);
         var save = typeof(ConfigService).GetMethod("SaveConfiguration", flags);
         var load = typeof(ConfigService).GetMethod("LoadBindings", flags);
+        var loadConfiguration = typeof(ConfigService).GetMethod("LoadConfiguration", flags);
         const string first = "AA:11:22:33:44:55";
         const string second = "AA:11:22:33:44:66";
         const string legacy = "Watch[" + first + "]";
@@ -287,6 +335,33 @@ class WindowsServiceSmoke
                 "the normal INI reader sees the committed settings");
             var oldIni = File.ReadAllText(ini);
             var oldDevices = File.ReadAllText(devices);
+
+            foreach (var locked in new[] { ini + ".lock", ini, devices })
+            {
+                bool loadFailed = false;
+                using (var reader = new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    try { loadConfiguration.Invoke(null, new object[] { devices }); }
+                    catch (TargetInvocationException ex) when (ex.InnerException is IOException) { loadFailed = true; }
+                }
+                Check(loadFailed && File.ReadAllText(ini) == oldIni && File.ReadAllText(devices) == oldDevices,
+                    "startup read fails without exposing default settings when " + Path.GetFileName(locked) + " is occupied");
+            }
+
+            var reloaded = (AppSettings)loadConfiguration.Invoke(null, new object[] { devices });
+            Check(reloaded.Devices.Count == 2 && !reloaded.UseLocalUnlock && reloaded.ServerIp == settings.ServerIp,
+                "retry after a startup read failure returns the original configuration");
+
+            File.WriteAllText(devices, "invalid JSON");
+            try
+            {
+                bool loadFailed = false;
+                try { loadConfiguration.Invoke(null, new object[] { devices }); }
+                catch (TargetInvocationException ex) when (ex.InnerException is System.Runtime.Serialization.SerializationException)
+                { loadFailed = true; }
+                Check(loadFailed, "an unreadable device list is not treated as a missing legacy file");
+            }
+            finally { File.WriteAllText(devices, oldDevices); }
 
             settings.UseLocalUnlock = true;
             settings.Devices.Clear();
@@ -510,6 +585,8 @@ class WindowsServiceSmoke
         try
         {
             CheckLogging();
+            CheckAutoStartPaths();
+            CheckRemoteUnlockTimeout();
             CheckProviderUpdateComparison();
             CheckProviderPublication();
             CheckConfigurationPublication();

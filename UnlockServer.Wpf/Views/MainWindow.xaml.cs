@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Forms;
 using System.Windows.Input;
+using UnlockServer.Models;
 using UnlockServer.ViewModels;
 using Application = System.Windows.Application;
 using MessageBox = System.Windows.MessageBox;
@@ -21,13 +22,13 @@ namespace UnlockServer.Views
         private bool _isExiting;
         private bool _trayTipShown;
 
-        public MainWindow()
+        public MainWindow(AppSettings settings)
         {
             InitializeComponent();
 
             WanClient.reloadConfig();
 
-            _viewModel = new MainViewModel();
+            _viewModel = new MainViewModel(settings);
             DataContext = _viewModel;
 
             // 订阅 ViewModel 事件

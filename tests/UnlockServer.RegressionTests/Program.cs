@@ -22,7 +22,6 @@ class Program
     static void Assert(bool ok, string message) { if (!ok) throw new Exception(message); }
     static void Tick(UnlockManager manager) => Call(manager, "Tick");
     static long SecondsAgo(int seconds) => Stopwatch.GetTimestamp() - seconds * Stopwatch.Frequency;
-    static void Expire(UnlockManager manager) => Set(manager, "_pendingUntil", SecondsAgo(1));
     static void Reset()
     {
         Application.Current.Dispatcher.Drain();
@@ -31,6 +30,7 @@ class Program
         BluetoothService.Shared.Users = 0;
         BluetoothService.Shared.BluetoothType = 2;
         WanClient.Locks = WanClient.Unlocks = 0;
+        WanClient.RemoteUnlock = null;
         ToastService.Last = null;
         LocalUnlock.ClickUnlock = LocalUnlock.Available = false;
         LocalUnlock.UnlockResult = true;
@@ -69,19 +69,85 @@ class Program
 
     static void Main()
     {
-        Test("automatic lock waits for the full monotonic countdown", () =>
+        Test("automatic lock waits for the desktop warning through a UI stall", () =>
         {
             long now = Stopwatch.GetTimestamp();
             var manager = Manager(() => now);
             Tick(manager);
             Assert(Get(manager, "_pending").ToString() == "Lock" && WanClient.Locks == 0,
                 "automatic lock did not start a countdown");
+            now += 60 * Stopwatch.Frequency;
+            Tick(manager);
+            Assert(WanClient.Locks == 0 && ToastService.Last == null, "a queued warning was skipped");
+            Application.Current.Dispatcher.Drain();
+            Assert(ToastService.Last != null, "the queued warning was not shown after the UI resumed");
+            now += 60 * Stopwatch.Frequency;
+            Tick(manager);
+            Assert(WanClient.Locks == 0, "a visible warning was skipped while its timer was stalled");
+            ToastService.Last.Timeout();
+            Assert(WanClient.Locks == 0, "warning completion must not lock on the UI thread");
+            Tick(manager);
+            Assert(WanClient.Locks == 1, "automatic lock did not execute after the warning completed");
+        });
+        Test("lock-screen unlock keeps its monotonic deadline without a desktop warning", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            manager.isautounlock = true;
+            manager.sessionSwitchClass.IsLocked = true;
+            LocalUnlock.Available = true;
+            Nearby();
+            Set(manager, "_deviceEnteredTime", now - 30 * Stopwatch.Frequency);
+            Tick(manager);
+            Assert(Get(manager, "_pending").ToString() == "Unlock" && ToastService.Last == null,
+                "lock-screen countdown must not rely on a desktop warning");
             now += 10 * Stopwatch.Frequency - 1;
             Tick(manager);
-            Assert(WanClient.Locks == 0, "automatic lock executed before the monotonic deadline");
+            Assert(LocalUnlock.Requests == 0, "unlock started before the lock-screen countdown finished");
             now++;
             Tick(manager);
-            Assert(WanClient.Locks == 1, "automatic lock did not execute at the monotonic deadline");
+            Assert(LocalUnlock.Requests == 1, "unlock did not run when the lock-screen countdown finished");
+        });
+        Test("a stalled remote unlock leaves monitoring and Stop responsive", () =>
+        {
+            var manager = Manager();
+            manager.isautounlock = true;
+            manager.useLocalUnlock = false;
+            manager.actionWarnSeconds = 0;
+            manager.sessionSwitchClass.IsLocked = true;
+            Nearby();
+            Set(manager, "_deviceEnteredTime", SecondsAgo(60));
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            using var finished = new ManualResetEventSlim();
+            CancellationToken observed = default;
+            WanClient.RemoteUnlock = token =>
+            {
+                observed = token;
+                entered.Set();
+                release.Wait();
+                finished.Set();
+                return false;
+            };
+
+            var firstPoll = Task.Run(() => Tick(manager));
+            try
+            {
+                Assert(entered.Wait(2000) && firstPoll.Wait(1000), "monitor held its lock during remote I/O");
+                int statusUpdates = 0;
+                manager.UpdategRssi = (_, _) => statusUpdates++;
+                Tick(manager);
+                Assert(statusUpdates == 1 && WanClient.Unlocks == 1, "monitor did not report status or issued a duplicate request");
+                Assert(Task.Run(manager.Stop).Wait(1000), "Stop waited for the remote service");
+                Assert(observed.IsCancellationRequested &&
+                    Get(manager, "_remoteUnlockCancellation") == null, "Stop did not detach and cancel the remote request");
+            }
+            finally
+            {
+                release.Set();
+                firstPoll.GetAwaiter().GetResult();
+            }
+            Assert(finished.Wait(1000), "synthetic remote call did not finish");
         });
         Test("manual unlock grace expires with no Bluetooth return", () =>
         {
@@ -93,7 +159,6 @@ class Program
             Set(manager, "_suppressLockUntil", SecondsAgo(1));
             Tick(manager); Application.Current.Dispatcher.Drain();
             Assert(ToastService.Last != null, "must show countdown after grace");
-            Expire(manager);
             ToastService.Last.Timeout();
             Assert(WanClient.Locks == 0, "UI timeout must not execute OS actions");
             var uiThread = Environment.CurrentManagedThreadId;
@@ -104,7 +169,8 @@ class Program
         });
         Test("device returns at deadline cancels locking", () =>
         {
-            var manager = Manager(); Tick(manager); Expire(manager); Nearby(); Tick(manager);
+            var manager = Manager(); Tick(manager); Application.Current.Dispatcher.Drain();
+            ToastService.Last.Timeout(); Nearby(); Tick(manager);
             Assert(WanClient.Locks == 0 && Get(manager, "_pending").ToString() == "None", "revalidate presence before locking");
         });
         Test("cancel countdown needs no manager lock on UI", () =>
@@ -121,7 +187,7 @@ class Program
                 release.Set(); worker.Wait(); cancel.Wait();
                 Assert(completed, "cancel callback blocked on monitor lock");
             }
-            Expire(manager); Tick(manager);
+            ToastService.Last.Timeout(); Tick(manager);
             Assert(WanClient.Locks == 0, "cancel must win over expired countdown");
         });
         Test("stale countdown cannot cancel a newer countdown", () =>
@@ -130,14 +196,17 @@ class Program
             var old = ToastService.Last; Nearby(); Tick(manager);
             BluetoothService.Shared.Devices.Clear();
             Set(manager, "_deviceLeftTime", SecondsAgo(60));
-            Tick(manager); Application.Current.Dispatcher.Drain(); old.Cancel(); Expire(manager); Tick(manager);
+            Tick(manager); Application.Current.Dispatcher.Drain(); old.Cancel(); old.Timeout(); Tick(manager);
+            Assert(WanClient.Locks == 0, "stale completion executed the new warning");
+            ToastService.Last.Timeout(); Tick(manager);
             Assert(WanClient.Locks == 1, "old cancellation affected new request");
         });
         Test("silence grace ends and departure can lock", () =>
         {
             var manager = Manager(); BluetoothService.Shared.Stall = true; Tick(manager);
             Assert(Get(manager, "_pending").ToString() == "None", "must hold during bounded recovery");
-            BluetoothService.Shared.Stall = false; Tick(manager); Expire(manager); Tick(manager);
+            BluetoothService.Shared.Stall = false; Tick(manager); Application.Current.Dispatcher.Drain();
+            ToastService.Last.Timeout(); Tick(manager);
             Assert(WanClient.Locks == 1, "silence must not suppress lock forever");
         });
         Test("locked session cannot unlock from stale RSSI", () =>

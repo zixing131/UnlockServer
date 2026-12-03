@@ -157,12 +157,13 @@ namespace UnlockServer.Views
             border.Child = stack;
             toast._window.Content = border;
             toast._window.MouseLeftButtonUp += (s, e) => toast.Cancel();
+            toast._window.Closed += (s, e) => toast.Cancel(closeWindow: false);
             ToastService.PlaceBottomRight(toast._window);
-            toast._window.Show();
 
             toast._timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             toast._timer.Tick += (s, e) => toast.Tick();
-            toast._timer.Start();
+            toast._window.ContentRendered += (s, e) => toast._timer?.Start();
+            toast._window.Show();
             return toast;
         }
 
@@ -183,11 +184,13 @@ namespace UnlockServer.Views
                 _title.Text = BuildTitle();
         }
 
-        public void Cancel()
+        public void Cancel() => Cancel(closeWindow: true);
+
+        private void Cancel(bool closeWindow)
         {
             if (_closed) return;
             var cancel = _onCancel;
-            Close();
+            Close(closeWindow);
             cancel?.Invoke();
         }
 
@@ -197,14 +200,17 @@ namespace UnlockServer.Views
             Close();
         }
 
-        private void Close()
+        private void Close(bool closeWindow = true)
         {
             if (_closed) return;
             _closed = true;
             _onCancel = null;
             _onTimeout = null;
             try { _timer?.Stop(); } catch { }
-            try { _window?.Close(); } catch { }
+            if (closeWindow)
+            {
+                try { _window?.Close(); } catch { }
+            }
             _timer = null;
             _window = null;
         }

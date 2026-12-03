@@ -63,9 +63,14 @@ namespace UnlockServer
     public static class WanClient
     {
         public static int Locks, Unlocks, LockThread;
+        public static Func<CancellationToken, bool> RemoteUnlock;
         public static bool IsSessionLocked() => false;
         public static void LockPc() { Locks++; LockThread = Environment.CurrentManagedThreadId; }
-        public static bool UnlockPc() { Unlocks++; return true; }
+        public static bool UnlockPc(CancellationToken cancellation = default)
+        {
+            Unlocks++;
+            return RemoteUnlock?.Invoke(cancellation) ?? true;
+        }
         public static bool isConfigVal() => true;
     }
     public static class LocalUnlock
@@ -111,6 +116,7 @@ namespace UnlockServer.Views
     }
     public class ActionToast
     {
+        public static readonly ActionToast Empty = new ActionToast();
         public Action Cancel, Timeout;
         public bool Dismissed;
         public void Dismiss() { Dismissed = true; }

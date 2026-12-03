@@ -142,10 +142,10 @@ namespace UnlockServer.ViewModels
         public ICommand UninstallLocalUnlockCommand { get; }
         public ICommand TestUnlockCommand { get; }
 
-        public MainViewModel()
+        public MainViewModel(AppSettings settings)
         {
             _configService = ConfigService.Instance;
-            _settings = _configService.LoadSettings();
+            _settings = settings;
             _confirmedAutoStart = _settings.AutoStart;
 
             if (string.IsNullOrEmpty(_settings.Username))
@@ -205,10 +205,11 @@ namespace UnlockServer.ViewModels
         private void ApplyAutoStart(bool enabled)
         {
             if (Settings.AutoStart != enabled) return;
-            if (AutoStartHelper.TryGetStatus(out var taskExists))
+            var status = AutoStartHelper.GetStatus();
+            if (status != AutoStartStatus.Unknown)
             {
-                _confirmedAutoStart = taskExists;
-                if (enabled == taskExists) return;
+                _confirmedAutoStart = status == AutoStartStatus.Current;
+                if (enabled ? _confirmedAutoStart : status == AutoStartStatus.Missing) return;
             }
             if (enabled ? AutoStartHelper.AddStart() : AutoStartHelper.RemoveStart())
             {
@@ -216,13 +217,18 @@ namespace UnlockServer.ViewModels
                 return;
             }
 
-            if (AutoStartHelper.TryGetStatus(out taskExists))
-                _confirmedAutoStart = taskExists;
+            status = AutoStartHelper.GetStatus();
+            if (status != AutoStartStatus.Unknown)
+                _confirmedAutoStart = status == AutoStartStatus.Current;
+            ShowAutoStartState();
+            ToastService.Show("开机自启设置失败，请检查 Windows 任务计划程序权限。");
+        }
+
+        private void ShowAutoStartState()
+        {
             _suspendAutoSave = true;
             try { Settings.AutoStart = _confirmedAutoStart; }
             finally { _suspendAutoSave = false; }
-
-            ToastService.Show("开机自启设置失败，请检查 Windows 任务计划程序权限。");
         }
 
         private bool PersistSettings(bool saveLocalCredential = true)
@@ -578,6 +584,14 @@ namespace UnlockServer.ViewModels
 
         public void Initialize()
         {
+            if (AutoStartHelper.GetStatus() == AutoStartStatus.Outdated)
+            {
+                _confirmedAutoStart = AutoStartHelper.AddStart();
+                ShowAutoStartState();
+                if (!_confirmedAutoStart)
+                    ToastService.Show("开机自启仍指向旧位置。请以管理员身份重新开启开机自启。");
+            }
+
             if (BoundDevices.Count > 0)
                 StartMonitoring();
             else

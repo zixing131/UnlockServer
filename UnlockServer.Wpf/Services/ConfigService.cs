@@ -21,27 +21,33 @@ namespace UnlockServer.Services
         /// </summary>
         public AppSettings LoadSettings()
         {
-            var settings = new AppSettings();
-
             try
             {
-                var files = new ConfigurationFiles(OperateIniFile.IniFileName, DevicesPath);
-                using (var lease = files.Open(readOnlyAllowed: true))
-                {
-                    if (lease != null) files.Recover();
-                    ReadSettings(settings);
-                }
-                settings.AutoStart = AutoStartHelper.IsExists();
+                var settings = LoadConfiguration(DevicesPath);
+                settings.AutoStart = AutoStartHelper.GetStatus() == AutoStartStatus.Current;
+                return settings;
             }
             catch (Exception ex)
             {
                 LogHelper.WriteLine($"加载配置失败: {ex.Message}");
+                throw;
             }
+        }
 
+        private static AppSettings LoadConfiguration(string devicesPath)
+        {
+            var settings = new AppSettings();
+            var files = new ConfigurationFiles(OperateIniFile.IniFileName, devicesPath);
+            using (var lease = files.Open(readOnlyAllowed: true))
+            {
+                if (lease != null) files.Recover();
+                using (OpenExistingFile(OperateIniFile.IniFileName))
+                    ReadSettings(settings, devicesPath);
+            }
             return settings;
         }
 
-        private static void ReadSettings(AppSettings settings)
+        private static void ReadSettings(AppSettings settings, string devicesPath)
         {
             settings.ServerIp = OperateIniFile.ReadSafeString("setting", "ip", "127.0.0.1");
 
@@ -74,7 +80,7 @@ namespace UnlockServer.Services
             settings.RequireAllDevices = OperateIniFile.ReadIniInt("setting", "requireall", 0) == 1;
             settings.UseLocalUnlock = OperateIniFile.ReadIniInt("setting", "localunlock", 1) == 1;
 
-            settings.Devices = LoadBindings(DevicesPath, settings.DeviceAddress, settings.BluetoothType);
+            settings.Devices = LoadBindings(devicesPath, settings.DeviceAddress, settings.BluetoothType);
         }
 
         /// <summary>
@@ -200,19 +206,20 @@ namespace UnlockServer.Services
 
         private static List<BoundDevice> LoadDevices(string path)
         {
-            try
+            using (var stream = OpenExistingFile(path))
             {
-                if (!File.Exists(path)) return null;
-
+                if (stream == null) return null;
                 var serializer = new DataContractJsonSerializer(typeof(List<BoundDevice>));
-                using (var stream = File.OpenRead(path))
-                    return serializer.ReadObject(stream) as List<BoundDevice>;
+                return serializer.ReadObject(stream) as List<BoundDevice> ??
+                    throw new InvalidDataException("绑定设备文件格式无效。");
             }
-            catch (Exception ex)
-            {
-                LogHelper.WriteLine($"加载设备列表失败: {ex.Message}");
-                return null;
-            }
+        }
+
+        private static FileStream OpenExistingFile(string path)
+        {
+            try { return File.OpenRead(path); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
         }
 
         private static void SaveDevices(List<BoundDevice> devices, string path)

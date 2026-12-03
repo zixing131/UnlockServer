@@ -1,9 +1,12 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using TaskScheduler;
 
 namespace UnlockServer
 {
+    internal enum AutoStartStatus { Unknown, Missing, Disabled, Current, Outdated }
+
     /// <summary>
     /// 开机自启助手类
     /// </summary>
@@ -94,30 +97,47 @@ namespace UnlockServer
         /// 检查是否已存在开机自启任务
         /// </summary>
         public static bool IsExists(string taskName = TaskName)
-            => TryGetStatus(out var exists, taskName) && exists;
-
-        internal static bool TryGetStatus(out bool exists, string taskName = TaskName)
         {
-            exists = false;
+            var status = GetStatus(taskName);
+            return status != AutoStartStatus.Missing && status != AutoStartStatus.Unknown;
+        }
+
+        internal static AutoStartStatus GetStatus(string taskName = TaskName)
+        {
             try
             {
-                IRegisteredTaskCollection tasks_exists = GetAllTasks();
-                for (int i = 1; i <= tasks_exists.Count; i++)
+                var tasks = GetAllTasks();
+                for (int i = 1; i <= tasks.Count; i++)
                 {
-                    IRegisteredTask t = tasks_exists[i];
-                    if (t.Name.Equals(taskName))
+                    var task = tasks[i];
+                    if (!string.Equals(task.Name, taskName, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!task.Enabled) return AutoStartStatus.Disabled;
+
+                    var actions = task.Definition.Actions;
+                    var executable = Process.GetCurrentProcess().MainModule.FileName;
+                    for (int j = 1; j <= actions.Count; j++)
                     {
-                        exists = true;
-                        break;
+                        if (actions[j] is IExecAction action && MatchesExecutable(action.Path, executable))
+                            return AutoStartStatus.Current;
                     }
+                    return AutoStartStatus.Outdated;
                 }
-                return true;
+                return AutoStartStatus.Missing;
             }
             catch (Exception ex)
             {
                 LogHelper.WriteLine($"检查开机自启状态失败: {ex.Message}");
-                return false;
+                return AutoStartStatus.Unknown;
             }
+        }
+
+        internal static bool MatchesExecutable(string scheduledPath, string executable)
+        {
+            if (string.IsNullOrWhiteSpace(scheduledPath) || string.IsNullOrWhiteSpace(executable)) return false;
+            var target = Environment.ExpandEnvironmentVariables(scheduledPath.Trim().Trim('"'));
+            if (!Path.IsPathRooted(target)) return false;
+            return string.Equals(Path.GetFullPath(target), Path.GetFullPath(executable), StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

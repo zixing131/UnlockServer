@@ -1,6 +1,9 @@
 using System;
 using System.Threading;
 using System.Windows;
+using UnlockServer.Models;
+using UnlockServer.Services;
+using UnlockServer.Views;
 
 namespace UnlockServer
 {
@@ -42,6 +45,13 @@ namespace UnlockServer
                 IsHideRun = true;
             }
 
+            var settings = LoadStartupSettings();
+            if (settings == null)
+            {
+                Shutdown(1);
+                return;
+            }
+
             LocalUnlock.EnsureInstalled();
 
             // 全局异常处理
@@ -49,6 +59,23 @@ namespace UnlockServer
             AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
 
             base.OnStartup(e);
+            MainWindow = new MainWindow(settings);
+            MainWindow.Show();
+        }
+
+        private static AppSettings LoadStartupSettings()
+        {
+            while (true)
+            {
+                try { return ConfigService.Instance.LoadSettings(); }
+                catch
+                {
+                    var choice = MessageBox.Show(
+                        "无法读取配置。请确认配置文件可读取，或关闭正在使用配置的程序，然后点「确定」重试。点「取消」退出。",
+                        "启动失败", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+                    if (choice != MessageBoxResult.OK) return null;
+                }
+            }
         }
 
         private void App_DispatcherUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)

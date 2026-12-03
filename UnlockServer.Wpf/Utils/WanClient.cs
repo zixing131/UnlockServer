@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace UnlockServer
 {
@@ -9,10 +10,13 @@ namespace UnlockServer
     /// </summary>
     internal class WanClient
     {
-        private static string ip = "127.0.0.1";
-        private static int port = -1;
-        private static string username = "";
-        private static string pd = "";
+        private static readonly object ConfigLock = new object();
+        private static (string Host, int Port, string Username, string Password) _config = ("127.0.0.1", -1, "", "");
+
+        private static (string Host, int Port, string Username, string Password) GetConfig()
+        {
+            lock (ConfigLock) return _config;
+        }
 
         #region Win32 API
 
@@ -145,7 +149,9 @@ namespace UnlockServer
         /// </summary>
         public static bool isConfigVal()
         {
-            return !string.IsNullOrEmpty(ip) && port > 0 && !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(pd);
+            var config = GetConfig();
+            return config.Port > 0 && !string.IsNullOrEmpty(config.Host) &&
+                !string.IsNullOrEmpty(config.Username) && !string.IsNullOrEmpty(config.Password);
         }
 
         /// <summary>
@@ -156,6 +162,7 @@ namespace UnlockServer
             try
             {
                 reloadConfig();
+                var (ip, port, _, _) = GetConfig();
                 if (string.IsNullOrEmpty(ip) || port <= 0)
                 {
                     message = "请先填写服务器地址和端口";
@@ -190,10 +197,12 @@ namespace UnlockServer
         {
             try
             {
-                ip = OperateIniFile.ReadSafeString("setting", "ip", ip);
-                port = int.Parse(OperateIniFile.ReadSafeString("setting", "pt", "2084"));
-                username = OperateIniFile.ReadSafeString("setting", "us", "");
-                pd = OperateIniFile.ReadSafeString("setting", "pd", "");
+                var previous = GetConfig();
+                var ip = OperateIniFile.ReadSafeString("setting", "ip", previous.Host);
+                var port = int.Parse(OperateIniFile.ReadSafeString("setting", "pt", "2084"));
+                var username = OperateIniFile.ReadSafeString("setting", "us", "");
+                var password = OperateIniFile.ReadSafeString("setting", "pd", "");
+                lock (ConfigLock) _config = (ip, port, username, password);
             }
             catch (Exception ex)
             {
@@ -204,16 +213,17 @@ namespace UnlockServer
         /// <summary>
         /// 解锁电脑
         /// </summary>
-        public static bool UnlockPc()
+        public static bool UnlockPc(CancellationToken cancellation = default)
         {
             try
             {
-                if (string.IsNullOrEmpty(ip) || port == -1 ||
-                    string.IsNullOrEmpty(username) || string.IsNullOrEmpty(pd))
+                var config = GetConfig();
+                if (string.IsNullOrEmpty(config.Host) || config.Port <= 0 ||
+                    string.IsNullOrEmpty(config.Username) || string.IsNullOrEmpty(config.Password))
                 {
                     return false;
                 }
-                return UnlockPc(ip, port, username, pd);
+                return UnlockPc(config.Host, config.Port, config.Username, config.Password, cancellation);
             }
             catch (Exception ex)
             {
@@ -225,12 +235,12 @@ namespace UnlockServer
         /// <summary>
         /// 解锁电脑（带参数）
         /// </summary>
-        public static bool UnlockPc(string ip, int port, string username, string pwd)
+        public static bool UnlockPc(string ip, int port, string username, string pwd, CancellationToken cancellation = default)
         {
             try
             {
                 var data = "{\"oriMac\":\"\",\"username\":\"" + username + "\",\"passwd\":\"" + pwd + "\"}";
-                return SslTcpClient.RunClient(ip, port, data);
+                return SslTcpClient.RunClient(ip, port, data, cancellation);
             }
             catch (Exception ex)
             {
