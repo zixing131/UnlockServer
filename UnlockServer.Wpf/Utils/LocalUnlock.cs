@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -252,15 +254,22 @@ namespace UnlockServer
             catch { }
         }
 
+        [DllImport("kernel32.dll")]
+        private static extern ulong GetTickCount64();
+
         public static void WriteUnlockWarn(int seconds)
         {
             try
             {
                 Directory.CreateDirectory(DataDir);
-                var expiry = DateTime.UtcNow.AddSeconds(seconds > 0 ? seconds : 1).Ticks;
+                var duration = Math.Max(1, seconds);
+                var started = GetTickCount64();
+                var expiry = DateTime.UtcNow.AddSeconds(duration).Ticks;
+                var deadline = started + (ulong)duration * 1000;
                 TryDeleteFile(CancelPath);
                 Channel(WanClient.CurrentSessionId).ClearFinishedClickHint();
-                File.WriteAllText(WarnPath, expiry.ToString(), Encoding.ASCII);
+                // The first field is the deadline understood by older providers.
+                File.WriteAllText(WarnPath, string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}", expiry, started, deadline), Encoding.ASCII);
                 Pulse();
             }
             catch (Exception ex)

@@ -13,6 +13,7 @@
 #include <shlwapi.h>
 #include <algorithm>
 #include <charconv>
+#include <climits>
 #include <memory>
 #include <new>
 #include <string>
@@ -218,12 +219,36 @@ static bool GetWarnRemain(int* seconds)
     *seconds = 0;
     char raw[64] = {};
     if (!ReadUtf8File(Paths().warning.c_str(), raw, sizeof(raw))) return false;
-    unsigned long long ticks = 0;
-    if (sscanf_s(raw, "%llu", &ticks) != 1 || ticks == 0) return false;
-    unsigned long long nowTicks = NowDotNetTicks();
-    if (nowTicks >= ticks) return false;
-    *seconds = (int)((ticks - nowTicks - 1) / 10000000ULL + 1);
-    return *seconds > 0;
+    const auto end = raw + strlen(raw);
+    const auto separator = strchr(raw, '|');
+    unsigned long long deadline = 0;
+    const auto legacyEnd = separator ? separator : end;
+    const auto legacy = std::from_chars(raw, legacyEnd, deadline);
+    if (legacy.ec != std::errc() || legacy.ptr != legacyEnd || !deadline) return false;
+
+    unsigned long long now = 0;
+    unsigned long long ticksPerSecond = 10000000;
+    if (separator)
+    {
+        const auto deadlineSeparator = strchr(separator + 1, '|');
+        if (!deadlineSeparator) return false;
+        unsigned long long started = 0;
+        const auto start = std::from_chars(separator + 1, deadlineSeparator, started);
+        const auto expiry = std::from_chars(deadlineSeparator + 1, end, deadline);
+        if (start.ec != std::errc() || start.ptr != deadlineSeparator ||
+            expiry.ec != std::errc() || expiry.ptr != end) return false;
+        now = GetTickCount64();
+        if (now < started) return false;
+        ticksPerSecond = 1000;
+    }
+    else
+    {
+        now = NowDotNetTicks();
+    }
+    if (now >= deadline) return false;
+    *seconds = static_cast<int>((std::min)((deadline - now - 1) / ticksPerSecond + 1,
+        static_cast<unsigned long long>(INT_MAX)));
+    return true;
 }
 
 class InputDesktopAttachment

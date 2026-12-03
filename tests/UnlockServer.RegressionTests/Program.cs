@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -20,7 +21,8 @@ class Program
     static void Call(object obj, string name) => obj.GetType().GetMethod(name, Private).Invoke(obj, null);
     static void Assert(bool ok, string message) { if (!ok) throw new Exception(message); }
     static void Tick(UnlockManager manager) => Call(manager, "Tick");
-    static void Expire(UnlockManager manager) => Set(manager, "_pendingUntil", DateTime.Now.AddSeconds(-1));
+    static long SecondsAgo(int seconds) => Stopwatch.GetTimestamp() - seconds * Stopwatch.Frequency;
+    static void Expire(UnlockManager manager) => Set(manager, "_pendingUntil", SecondsAgo(1));
     static void Reset()
     {
         Application.Current.Dispatcher.Drain();
@@ -38,13 +40,14 @@ class Program
         LocalUnlock.HintClickId = null;
         LocalUnlock.RequestedSession = LocalUnlock.HintSession = null;
     }
-    static UnlockManager Manager()
+    static UnlockManager Manager(Func<long> clock = null)
     {
-        var manager = new UnlockManager { isautolock = true, lockOnlyWhenIdle = false, actionWarnSeconds = 10,
+        clock = clock ?? Stopwatch.GetTimestamp;
+        var manager = new UnlockManager(clock) { isautolock = true, lockOnlyWhenIdle = false, actionWarnSeconds = 10,
             sessionSwitchClass = new SessionSwitchClass(), manuallock = false };
         manager.SetBoundDevices(new[] { new BoundDevice { Address = Address } });
         Set(manager, "_bluetooth", BluetoothService.Shared);
-        Set(manager, "_deviceLeftTime", (DateTime?)DateTime.Now.AddMinutes(-4));
+        Set(manager, "_deviceLeftTime", clock() - 240 * Stopwatch.Frequency);
         return manager;
     }
     static void Nearby()
@@ -66,14 +69,28 @@ class Program
 
     static void Main()
     {
+        Test("automatic lock waits for the full monotonic countdown", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            Tick(manager);
+            Assert(Get(manager, "_pending").ToString() == "Lock" && WanClient.Locks == 0,
+                "automatic lock did not start a countdown");
+            now += 10 * Stopwatch.Frequency - 1;
+            Tick(manager);
+            Assert(WanClient.Locks == 0, "automatic lock executed before the monotonic deadline");
+            now++;
+            Tick(manager);
+            Assert(WanClient.Locks == 1, "automatic lock did not execute at the monotonic deadline");
+        });
         Test("manual unlock grace expires with no Bluetooth return", () =>
         {
             var manager = Manager();
-            Set(manager, "_lastSoftwareLockTime", DateTime.Now);
+            Set(manager, "_lastSoftwareLockTime", Stopwatch.GetTimestamp());
             Call(manager, "HandleUserUnlockAfterSoftwareLock");
             Tick(manager);
             Assert(Get(manager, "_pending").ToString() == "None", "must suppress lock during grace");
-            Set(manager, "_suppressLockUntil", DateTime.Now.AddSeconds(-1));
+            Set(manager, "_suppressLockUntil", SecondsAgo(1));
             Tick(manager); Application.Current.Dispatcher.Drain();
             Assert(ToastService.Last != null, "must show countdown after grace");
             Expire(manager);
@@ -112,7 +129,7 @@ class Program
             var manager = Manager(); Tick(manager); Application.Current.Dispatcher.Drain();
             var old = ToastService.Last; Nearby(); Tick(manager);
             BluetoothService.Shared.Devices.Clear();
-            Set(manager, "_deviceLeftTime", (DateTime?)DateTime.Now.AddMinutes(-1));
+            Set(manager, "_deviceLeftTime", SecondsAgo(60));
             Tick(manager); Application.Current.Dispatcher.Drain(); old.Cancel(); Expire(manager); Tick(manager);
             Assert(WanClient.Locks == 1, "old cancellation affected new request");
         });
@@ -128,7 +145,7 @@ class Program
             var manager = Manager(); manager.isautounlock = true; manager.sessionSwitchClass.IsLocked = true;
             Nearby(); Tick(manager);
             BluetoothService.Shared.Devices[0].LastSeen = DateTime.Now.AddMinutes(-1);
-            Set(manager, "_deviceEnteredTime", (DateTime?)DateTime.Now.AddMinutes(-1));
+            Set(manager, "_deviceEnteredTime", SecondsAgo(60));
             BluetoothService.Shared.Stall = true; LocalUnlock.ClickUnlock = true; Tick(manager);
             Assert(WanClient.Unlocks == 0, "stale RSSI authorized click unlock");
         });
@@ -215,7 +232,7 @@ class Program
             manager.isautounlock = true;
             manager.sessionSwitchClass.IsLocked = true;
             Nearby();
-            Set(manager, "_deviceEnteredTime", (DateTime?)DateTime.Now.AddMinutes(-1));
+            Set(manager, "_deviceEnteredTime", SecondsAgo(60));
             Tick(manager);
             Assert(Get(manager, "_pending").ToString() == "Unlock", "setup did not start an automatic unlock countdown");
 

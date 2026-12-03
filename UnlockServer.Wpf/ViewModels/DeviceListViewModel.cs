@@ -354,6 +354,7 @@ namespace UnlockServer.ViewModels
                 existing.Rssi = rssi;
                 existing.Type = device.Type;
                 existing.LastSeen = device.LastSeen;
+                existing.SignalTimestamp = device.SignalTimestamp;
                 existing.IsConnected = device.IsConnected;
                 existing.IsPaired = device.IsPaired;
             }

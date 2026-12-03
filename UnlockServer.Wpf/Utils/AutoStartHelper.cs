@@ -94,8 +94,11 @@ namespace UnlockServer
         /// 检查是否已存在开机自启任务
         /// </summary>
         public static bool IsExists(string taskName = TaskName)
+            => TryGetStatus(out var exists, taskName) && exists;
+
+        internal static bool TryGetStatus(out bool exists, string taskName = TaskName)
         {
-            var isExists = false;
+            exists = false;
             try
             {
                 IRegisteredTaskCollection tasks_exists = GetAllTasks();
@@ -104,16 +107,17 @@ namespace UnlockServer
                     IRegisteredTask t = tasks_exists[i];
                     if (t.Name.Equals(taskName))
                     {
-                        isExists = true;
+                        exists = true;
                         break;
                     }
                 }
+                return true;
             }
             catch (Exception ex)
             {
                 LogHelper.WriteLine($"检查开机自启状态失败: {ex.Message}");
+                return false;
             }
-            return isExists;
         }
 
         /// <summary>

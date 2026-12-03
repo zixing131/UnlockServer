@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -61,18 +62,20 @@ namespace UnlockServer
             set => UnlockDelayTime = TimeSpan.FromSeconds(value > 0 ? value : 3);
         }
 
-        private DateTime lastLockTime = DateTime.MinValue;
-        private DateTime lastUnLockTime = DateTime.MinValue;
-        private DateTime? _deviceLeftTime;
-        private DateTime? _deviceEnteredTime;
-        private DateTime _lastTickLog = DateTime.MinValue;
+        private const long NoTimestamp = long.MinValue;
+        private readonly Func<long> _getTimestamp;
+        private long lastLockTime = NoTimestamp;
+        private long lastUnLockTime = NoTimestamp;
+        private long? _deviceLeftTime;
+        private long? _deviceEnteredTime;
+        private long _lastTickLog = NoTimestamp;
         private bool _combinedInRange;
         private volatile bool _unlockTestRunning;
-        private DateTime _lastSoftwareLockTime = DateTime.MinValue;
-        private DateTime _suppressLockUntil = DateTime.MinValue;
+        private long _lastSoftwareLockTime = NoTimestamp;
+        private long _suppressLockUntil = NoTimestamp;
         private enum PendingKind { None, Lock, Unlock }
         private PendingKind _pending = PendingKind.None;
-        private DateTime _pendingUntil = DateTime.MinValue;
+        private long _pendingUntil = NoTimestamp;
         private bool _userCancelledLock;
         private bool _userCancelledUnlock;
         private bool _seenNearbyAfterManualUnlock;
@@ -82,6 +85,16 @@ namespace UnlockServer
         private int _pendingVersion;
         private int _cancelVersion;
         public Action<bool> UnlockTestFinished;
+
+        public UnlockManager() : this(Stopwatch.GetTimestamp) { }
+
+        internal UnlockManager(Func<long> getTimestamp)
+        {
+            _getTimestamp = getTimestamp;
+        }
+
+        private static double ElapsedSeconds(long previous, long now) => previous == NoTimestamp
+            ? double.PositiveInfinity : (now - (double)previous) / Stopwatch.Frequency;
 
         public static bool IsValidBluetoothAddress(string address)
         {
@@ -284,6 +297,7 @@ namespace UnlockServer
 
                 var snapshot = _bluetooth.GetDevices();
                 var now = DateTime.Now;
+                var timestamp = _getTimestamp();
                 bool scanHealthy = !_bluetooth.LooksLikeScanStall();
                 int scanSilence = _bluetooth.ScanSilenceSeconds;
                 int inRangeCount = 0;
@@ -345,10 +359,10 @@ namespace UnlockServer
                 var title = BuildPresenceSummary(enabled, freshInRangeCount, bestRssi, freshInRange, scanHealthy);
                 UpdategRssi?.Invoke(title, freshInRange);
 
-                var shouldLog = (DateTime.Now - _lastTickLog).TotalSeconds >= 15;
+                var shouldLog = ElapsedSeconds(_lastTickLog, timestamp) >= 15;
                 if (shouldLog)
                 {
-                    _lastTickLog = DateTime.Now;
+                    _lastTickLog = timestamp;
                     LogHelper.WriteLine(scanHealthy
                         ? $"监控: {inRangeCount}/{enabled.Count} 在范围内"
                         : $"监控: 扫描暂无广播 {scanSilence}s，保持上次状态 {inRangeCount}/{enabled.Count}");
@@ -402,7 +416,7 @@ namespace UnlockServer
                         DismissPending();
                     if (_deviceEnteredTime == null)
                     {
-                        _deviceEnteredTime = DateTime.Now;
+                        _deviceEnteredTime = timestamp;
                         LogHelper.WriteLine("设备进入范围，开始解锁计时");
                     }
 
@@ -420,9 +434,9 @@ namespace UnlockServer
                             return;
                         }
 
-                        var timeInRange = DateTime.Now - _deviceEnteredTime.Value;
-                        if (timeInRange >= UnlockDelayTime &&
-                            (DateTime.Now - lastUnLockTime) >= UnlockCooldown)
+                        var timeInRange = ElapsedSeconds(_deviceEnteredTime.Value, timestamp);
+                        if (timeInRange >= UnlockDelayTime.TotalSeconds &&
+                            ElapsedSeconds(lastUnLockTime, timestamp) >= UnlockCooldown.TotalSeconds)
                         {
                             RequestAction(PendingKind.Unlock);
                         }
@@ -445,13 +459,13 @@ namespace UnlockServer
                         DismissPending();
                     if (_deviceLeftTime == null)
                     {
-                        _deviceLeftTime = DateTime.Now;
+                        _deviceLeftTime = timestamp;
                         LogHelper.WriteLine("设备离开范围，开始锁定计时");
                     }
 
                     if (!islocked && isautolock)
                     {
-                        if (DateTime.Now < _suppressLockUntil)
+                        if (timestamp < _suppressLockUntil)
                         {
                             if (shouldLog) LogHelper.WriteLine("自动锁屏冷却中，暂不锁屏");
                             return;
@@ -478,9 +492,9 @@ namespace UnlockServer
                             return;
                         }
 
-                        var timeOutOfRange = DateTime.Now - _deviceLeftTime.Value;
-                        if (timeOutOfRange >= LockDelayTime &&
-                            (DateTime.Now - lastLockTime) >= LockCooldown)
+                        var timeOutOfRange = ElapsedSeconds(_deviceLeftTime.Value, timestamp);
+                        if (timeOutOfRange >= LockDelayTime.TotalSeconds &&
+                            ElapsedSeconds(lastLockTime, timestamp) >= LockCooldown.TotalSeconds)
                         {
                             RequestAction(PendingKind.Lock);
                         }
@@ -558,12 +572,11 @@ namespace UnlockServer
         {
             if (sessionSwitchClass == null || sessionSwitchClass.isUnlockBySoft)
                 return;
-            if (_lastSoftwareLockTime == DateTime.MinValue)
-                return;
-            if ((DateTime.Now - _lastSoftwareLockTime).TotalSeconds > 20)
+            var now = _getTimestamp();
+            if (ElapsedSeconds(_lastSoftwareLockTime, now) > 20)
                 return;
 
-            _suppressLockUntil = DateTime.Now.AddMinutes(3);
+            _suppressLockUntil = now + 180 * Stopwatch.Frequency;
             LogHelper.WriteLine("用户立即解锁，暂停自动锁屏 3 分钟");
             Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
                 ToastService.Show("已暂停自动锁屏 3 分钟")));
@@ -571,8 +584,7 @@ namespace UnlockServer
 
         public void MarkSoftwareLock()
         {
-            _lastSoftwareLockTime = DateTime.Now;
-            lastLockTime = DateTime.Now;
+            _lastSoftwareLockTime = lastLockTime = _getTimestamp();
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -596,9 +608,10 @@ namespace UnlockServer
 
         private void RequestAction(PendingKind kind)
         {
+            var now = _getTimestamp();
             if (_pending == kind)
             {
-                if (DateTime.Now >= _pendingUntil) ExecutePending(kind);
+                if (now >= _pendingUntil) ExecutePending(kind);
                 return;
             }
             if (_pending != PendingKind.None)
@@ -612,7 +625,7 @@ namespace UnlockServer
 
             _pending = kind;
             var version = Interlocked.Increment(ref _pendingVersion);
-            _pendingUntil = DateTime.Now.AddSeconds(actionWarnSeconds);
+            _pendingUntil = now + actionWarnSeconds * Stopwatch.Frequency;
             var title = kind == PendingKind.Lock ? "即将锁屏" : "即将解锁";
             LogHelper.WriteLine($"{title}，{actionWarnSeconds} 秒内可取消");
 
@@ -674,7 +687,7 @@ namespace UnlockServer
             if (kind == PendingKind.Lock)
             {
                 _userCancelledLock = true;
-                lastLockTime = DateTime.Now;
+                lastLockTime = _getTimestamp();
                 LogHelper.WriteLine("用户取消本次锁屏");
                 Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
                     ToastService.Show("已取消本次锁屏")));
@@ -682,7 +695,7 @@ namespace UnlockServer
             else
             {
                 _userCancelledUnlock = true;
-                lastUnLockTime = DateTime.Now;
+                lastUnLockTime = _getTimestamp();
                 LogHelper.WriteLine("用户取消本次解锁");
                 Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
                     ToastService.Show("已取消本次解锁")));
@@ -693,7 +706,7 @@ namespace UnlockServer
         {
             if (_pending == PendingKind.None) return;
             _pending = PendingKind.None;
-            _pendingUntil = DateTime.MinValue;
+            _pendingUntil = NoTimestamp;
             var version = Interlocked.Increment(ref _pendingVersion);
             LocalUnlock.ClearUnlockWarn();
             Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
@@ -713,7 +726,7 @@ namespace UnlockServer
 
         private bool DoUnlock(uint? targetSession = null)
         {
-            lastUnLockTime = DateTime.Now;
+            lastUnLockTime = _getTimestamp();
             _deviceEnteredTime = null;
 
             if (useLocalUnlock && LocalUnlock.CanUnlock())

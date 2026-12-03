@@ -109,6 +109,7 @@
     <Compile Include="Services\IBluetoothService.cs" />
     <Compile Include="Services\BluetoothService.cs" />
     <Compile Include="Services\ConfigService.cs" />
+    <Compile Include="Services\ConfigurationFiles.cs" />
     <Compile Include="ViewModels\ViewModelBase.cs" />
     <Compile Include="ViewModels\RelayCommand.cs" />
     <Compile Include="ViewModels\MainViewModel.cs" />

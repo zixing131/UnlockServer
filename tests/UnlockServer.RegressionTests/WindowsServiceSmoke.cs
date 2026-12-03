@@ -109,8 +109,8 @@ class WindowsServiceSmoke
         const string connected = "AA:11:22:33:44:54";
         const string expiredSignal = "AA:11:22:33:44:55";
         foreach (var address in new[] { expired, fresh, paired, connected })
-            Call(service, "Upsert", address, "Metadata only", (short)-100, "BLE", address == paired, DateTime.MinValue, false);
-        Call(service, "Upsert", expiredSignal, "Old signal", (short)-70, "BLE", null, DateTime.Now.AddMinutes(-1), false);
+            Call(service, "Upsert", address, "Metadata only", (short)-100, "BLE", address == paired, DateTime.MinValue, false, null);
+        Call(service, "Upsert", expiredSignal, "Old signal", (short)-70, "BLE", null, DateTime.UtcNow.AddMinutes(-1), false, null);
         Call(service, "SetWatcherConnection", connected, "BLE", true);
 
         var timestamp = typeof(BluetoothDeviceModel).GetProperty("MetadataTimestamp", Private);
@@ -131,6 +131,35 @@ class WindowsServiceSmoke
         }
         Check(!service.GetDeviceByAddress(fresh).HasRecentSignal(DateTime.Now, 8),
             "metadata age cannot make a Bluetooth device eligible for unlock");
+    }
+
+    static void CheckSignalClockChanges(BluetoothService service)
+    {
+        const string address = "AA:11:22:33:44:58";
+        var map = typeof(BluetoothService).GetMethod("GetSignalTimestamp", BindingFlags.Static | BindingFlags.NonPublic);
+        var utc = DateTime.UtcNow;
+        var received = Stopwatch.GetTimestamp();
+        var observed = utc.AddSeconds(-2);
+        var original = (long)map.Invoke(null, new object[] { observed, utc, received });
+        Call(service, "Upsert", address, "Test device", (short)-50, "BLE", null, observed, false, original);
+
+        var before = service.GetDeviceByAddress(address);
+        Check(before.HasRecentSignal(DateTime.Now.AddHours(-8), 8) &&
+            before.HasRecentSignal(DateTime.Now.AddHours(8), 8),
+            "a recent signal stays present after the wall clock changes");
+
+        var clockAfterReset = utc.AddHours(-1);
+        var next = (long)map.Invoke(null, new object[] { clockAfterReset, clockAfterReset, received });
+        Call(service, "Upsert", address, "Test device", (short)-60, "BLE", null, clockAfterReset, false, next);
+        Call(service, "Upsert", address, "Test device", (short)-40, "BLE", null, clockAfterReset, false, next + 1);
+        var after = service.GetDeviceByAddress(address);
+        Check(after.LastSeen == clockAfterReset && after.Rssi == -60 && after.HasRecentSignal(DateTime.Now, 8),
+            "a new signal after a backward clock adjustment replaces the older observation once");
+
+        var expired = received - 60 * Stopwatch.Frequency;
+        var signalTime = typeof(BluetoothDeviceModel).GetProperty("SignalTimestamp", Private);
+        signalTime.SetValue(after, expired);
+        Check(!after.HasRecentSignal(DateTime.Now.AddHours(-8), 8), "clock changes cannot extend an expired observation");
     }
 
     static void CheckPairingChanges(BluetoothService service)
@@ -228,29 +257,94 @@ class WindowsServiceSmoke
         finally { Directory.Delete(root, true); }
     }
 
-    static void CheckIniWriteFailure()
+    static void CheckConfigurationPublication()
     {
-        var path = Path.GetTempFileName();
+        var root = Path.Combine(Path.GetTempPath(), "UnlockServer-ConfigTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var ini = Path.Combine(root, "unlockserver.ini");
+        var devices = Path.Combine(root, "devices.json");
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
         var iniPath = typeof(UnlockServer.OperateIniFile).GetField("_iniFileName", flags);
-        var originalPath = iniPath.GetValue(null);
+        var originalIniPath = iniPath.GetValue(null);
+        var save = typeof(ConfigService).GetMethod("SaveConfiguration", flags);
+        var load = typeof(ConfigService).GetMethod("LoadBindings", flags);
+        const string first = "AA:11:22:33:44:55";
+        const string second = "AA:11:22:33:44:66";
+        const string legacy = "Watch[" + first + "]";
         try
         {
-            iniPath.SetValue(null, path);
-            var settings = new AppSettings { ServerIp = "127.0.0.1", Username = "test", Password = "", UseLocalUnlock = false };
-            var save = typeof(ConfigService).GetMethod("SaveIniSettings", flags);
-            Check((bool)save.Invoke(null, new object[] { settings }), "writable INI accepts settings");
-            File.SetAttributes(path, FileAttributes.ReadOnly);
+            var settings = new AppSettings { ServerIp = "192.0.2.10", Username = "test", UseLocalUnlock = false };
+            settings.Devices.Add(new BoundDevice { Name = "Watch", Address = first, BluetoothType = 2 });
+            settings.Devices.Add(new BoundDevice { Name = "Phone", Address = second, BluetoothType = 1 });
+            var args = new object[] { settings, ini, devices };
+            Check((bool)save.Invoke(null, args), "the configuration and device list are saved together");
+            iniPath.SetValue(null, ini);
+            var baseEntry = UnlockServer.OperateIniFile.ReadIniData("setting", "base", "", ini);
+            Check(!string.IsNullOrEmpty(baseEntry) &&
+                UnlockServer.OperateIniFile.ReadSafeString("setting", "ip", "") == settings.ServerIp,
+                "a fresh config publishes its key and can decode its saved settings");
+            Check(UnlockServer.OperateIniFile.ReadIniData("setting", "localunlock", "", ini) == "0",
+                "the normal INI reader sees the committed settings");
+            var oldIni = File.ReadAllText(ini);
+            var oldDevices = File.ReadAllText(devices);
+
             settings.UseLocalUnlock = true;
-            Check(!(bool)save.Invoke(null, new object[] { settings }) &&
-                UnlockServer.OperateIniFile.ReadIniInt("setting", "localunlock", -1) == 0,
-                "the Windows INI write failure is reported and the previous preference is retained");
+            settings.Devices.Clear();
+            foreach (var locked in new[] { devices, ini })
+            {
+                bool failed = false;
+                using (var reader = new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try { save.Invoke(null, args); }
+                    catch (TargetInvocationException ex) when (ex.InnerException is IOException) { failed = true; }
+                }
+                Check(failed && File.ReadAllText(ini) == oldIni && File.ReadAllText(devices) == oldDevices,
+                    locked == devices ? "a blocked device save preserves both old files" :
+                        "a blocked INI replacement rolls back the device list");
+            }
+
+            File.SetAttributes(ini, FileAttributes.ReadOnly);
+            try
+            {
+                Check(!(bool)save.Invoke(null, args) && File.ReadAllText(devices) == oldDevices,
+                    "a read-only INI leaves the device list unchanged");
+            }
+            finally { File.SetAttributes(ini, FileAttributes.Normal); }
+
+            var pair = typeof(ConfigService).Assembly.GetType("UnlockServer.Services.ConfigurationFiles", true);
+            var files = Activator.CreateInstance(pair, ini, devices);
+            var recover = pair.GetMethod("Recover");
+            File.WriteAllText(ini + ".next", "staged INI");
+            File.WriteAllText(ini + ".pending", "");
+            File.Move(devices, devices + ".previous");
+            File.WriteAllText(devices, "[]");
+            recover.Invoke(files, null);
+            Check(File.ReadAllText(ini) == oldIni && File.ReadAllText(devices) == oldDevices &&
+                !File.Exists(ini + ".pending"), "startup recovers an interrupted save after device publication");
+
+            Check((bool)save.Invoke(null, args) && File.ReadAllText(devices) == "[]" &&
+                string.IsNullOrEmpty(settings.DeviceAddress), "deleting the last device clears the legacy address");
+            Check(UnlockServer.OperateIniFile.ReadIniData("setting", "localunlock", "", ini) == "1",
+                "the normal INI reader sees new values after a replacement");
+            Check(UnlockServer.OperateIniFile.ReadIniData("setting", "base", "", ini) == baseEntry,
+                "subsequent saves retain the existing configuration key");
+
+            File.WriteAllText(ini + ".pending", "");
+            File.WriteAllText(devices + ".previous", oldDevices);
+            recover.Invoke(files, null);
+            Check(File.ReadAllText(devices) == "[]" && !File.Exists(devices + ".previous"),
+                "startup keeps the new device list if the INI replacement already committed");
+
+            var empty = (List<BoundDevice>)load.Invoke(null, new object[] { devices, legacy, 2 });
+            Check(empty.Count == 0, "an explicit empty list never restores a legacy binding");
+            File.Delete(devices);
+            var migrated = (List<BoundDevice>)load.Invoke(null, new object[] { devices, legacy, 2 });
+            Check(migrated.Count == 1 && migrated[0].Address == first, "a missing list still migrates a legacy binding");
         }
         finally
         {
-            iniPath.SetValue(null, originalPath);
-            File.SetAttributes(path, FileAttributes.Normal);
-            File.Delete(path);
+            iniPath.SetValue(null, originalIniPath);
+            Directory.Delete(root, true);
         }
     }
 
@@ -418,7 +512,7 @@ class WindowsServiceSmoke
             CheckLogging();
             CheckProviderUpdateComparison();
             CheckProviderPublication();
-            CheckIniWriteFailure();
+            CheckConfigurationPublication();
             CheckCredentialPublication();
             CheckUninstallCleanup();
             CheckClickFeedbackSharing();
@@ -446,7 +540,7 @@ class WindowsServiceSmoke
             const string signalKey = "System.Devices.Aep.SignalStrength";
             const string seenKey = "System.Devices.Aep.Bluetooth.LastSeenTime";
             var signal = new Dictionary<string, object> { [signalKey] = -50 };
-            Call(service, "Upsert", Address, "Watch", (short)-100, "BLE", true, DateTime.MinValue, false);
+            Call(service, "Upsert", Address, "Watch", (short)-100, "BLE", true, DateTime.MinValue, false, null);
             Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
             Check(service.GetDeviceByAddress(Address).LastSeen == DateTime.MinValue,
                 "cached RSSI alone never makes a BLE device present");
@@ -455,19 +549,19 @@ class WindowsServiceSmoke
             signal[seenKey] = oldObservation;
             Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
             var cached = service.GetDeviceByAddress(Address);
-            Check(cached.LastSeen == oldObservation.LocalDateTime && !cached.HasRecentSignal(DateTime.Now, 8),
+            Check(cached.LastSeen == oldObservation.UtcDateTime && !cached.HasRecentSignal(DateTime.Now, 8),
                 "replayed Bluetooth data retains its original age");
 
             var newObservation = DateTimeOffset.Now.AddSeconds(-2);
             signal[seenKey] = newObservation;
             Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
             var before = service.GetDeviceByAddress(Address);
-            Check(before.LastSeen == newObservation.LocalDateTime && before.HasRecentSignal(DateTime.Now, 8),
+            Check(before.LastSeen == newObservation.UtcDateTime && before.HasRecentSignal(DateTime.Now, 8),
                 "a new BLE observation refreshes presence even when RSSI stays unchanged");
-            Call(service, "Upsert", Address, null, (short)-75, "BLE", null, DateTime.Now, false);
+            Call(service, "Upsert", Address, null, (short)-75, "BLE", null, DateTime.UtcNow, false, null);
             Check(before.Rssi == -50 && service.GetDeviceByAddress(Address).Rssi == -75, "published cache snapshots are immutable");
             var seen = service.GetDeviceByAddress(Address).LastSeen;
-            Call(service, "Upsert", Address, "Cached metadata", (short)-100, "BLE", true, DateTime.MinValue, false);
+            Call(service, "Upsert", Address, "Cached metadata", (short)-100, "BLE", true, DateTime.MinValue, false, null);
             Call(service, "RecordWatcherSignal", Address, "BLE", signal, false);
             Check(service.GetDeviceByAddress(Address).LastSeen == seen && service.GetDeviceByAddress(Address).Rssi == -75,
                 "metadata and older watcher signals cannot overwrite a newer advertisement");
@@ -479,38 +573,39 @@ class WindowsServiceSmoke
             const string phone = "11:22:33:44:55:66";
             signal[seenKey] = newObservation;
             Call(service, "RecordWatcherSignal", phone, "Classic", signal, false);
-            Check(service.GetDeviceByAddress(phone).LastSeen == newObservation.LocalDateTime,
+            Check(service.GetDeviceByAddress(phone).LastSeen == newObservation.UtcDateTime,
                 "Classic observations use the same Windows timestamp");
             signal.Remove(seenKey);
             signal[signalKey] = -101;
             Call(service, "RecordWatcherSignal", phone, "Classic", signal, true);
-            Check(service.GetDeviceByAddress(phone).LastSeen > newObservation.LocalDateTime &&
+            Check(service.GetDeviceByAddress(phone).LastSeen > newObservation.UtcDateTime &&
                 service.GetDeviceByAddress(phone).Rssi == -101,
                 "Classic RSSI updates work without a timestamp and replace older stronger readings");
             service.AddManualDevice(Address, type: 1);
             Check(service.GetDeviceByAddress(Address).Type == "Classic", "manual type agrees with cached type");
             CheckManualBinding(service, phone);
             CheckBluetoothCacheCleanup(service);
+            CheckSignalClockChanges(service);
             CheckPairingChanges(service);
 
-            Set(service, "_lastAdvertisement", DateTime.Now.AddMinutes(-2));
-            Set(service, "_startedAt", DateTime.Now.AddMinutes(-3));
-            Set(service, "_stallSince", DateTime.MinValue);
+            Set(service, "_lastAdvertisement", Stopwatch.GetTimestamp() - 120 * Stopwatch.Frequency);
+            Set(service, "_startedAt", Stopwatch.GetTimestamp() - 180 * Stopwatch.Frequency);
+            Set(service, "_stallSince", long.MinValue);
             Check(service.LooksLikeScanStall(), "silent scan initially has recovery grace");
-            Set(service, "_stallSince", DateTime.Now.AddSeconds(-13));
+            Set(service, "_stallSince", Stopwatch.GetTimestamp() - 13 * Stopwatch.Frequency);
             Check(!service.LooksLikeScanStall(), "silence cannot keep absent devices present indefinitely");
 
             // Actual WinRT watcher creation on Windows; no paired connections or
             // credentials. A VM without Bluetooth may reject Start, which is caught.
-            Set(service, "_lastAdvRestart", DateTime.Now.AddMinutes(-2));
+            Set(service, "_lastAdvRestart", Stopwatch.GetTimestamp() - 120 * Stopwatch.Frequency);
             Call(service, "RestartAdvertisementWatcher", "regression smoke");
-            var attempted = (DateTime)Get(service, "_lastAdvRestart");
-            Check((DateTime.Now - attempted).TotalSeconds < 5, "recovery still attempted after grace expired");
+            var attempted = (long)Get(service, "_lastAdvRestart");
+            Check(Stopwatch.GetTimestamp() - attempted < 5 * Stopwatch.Frequency, "recovery still attempted after grace expired");
             Call(service, "RestartAdvertisementWatcher", "cooldown smoke");
-            Check((DateTime)Get(service, "_lastAdvRestart") == attempted, "recovery is rate limited");
-            Set(service, "_lastAdvRestart", DateTime.Now.AddMinutes(-2));
+            Check((long)Get(service, "_lastAdvRestart") == attempted, "recovery is rate limited");
+            Set(service, "_lastAdvRestart", Stopwatch.GetTimestamp() - 120 * Stopwatch.Frequency);
             Call(service, "RestartAdvertisementWatcher", "retry smoke");
-            Check((DateTime.Now - (DateTime)Get(service, "_lastAdvRestart")).TotalSeconds < 5, "recovery retries instead of permanently giving up");
+            Check(Stopwatch.GetTimestamp() - (long)Get(service, "_lastAdvRestart") < 5 * Stopwatch.Frequency, "recovery retries instead of permanently giving up");
             Call(service, "SetWatcherConnection", Address, "BLE", true);
             Call(service, "SetWatcherConnection", Address, "Classic", true);
             Call(service, "SetWatcherConnection", Address, "BLE", false);
@@ -526,7 +621,7 @@ class WindowsServiceSmoke
             Check((bool)Get(service, "_attachPinnedAgain"), "binding during an in-flight attach schedules another pass");
 
             Call(service, "SetWatcherConnection", Address, "BLE", true);
-            Set(service, "_holdUntil", DateTime.Now.AddSeconds(4));
+            Set(service, "_holdUntil", Stopwatch.GetTimestamp() + 4 * Stopwatch.Frequency);
             service.StopScan();
             Check(!service.GetDeviceByAddress(Address).IsConnected && !service.IsAddressConnected(Address), "stop clears cached connection state");
             Check(!service.IsRefreshing, "stop clears scan recovery grace");

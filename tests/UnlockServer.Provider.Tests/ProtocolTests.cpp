@@ -161,6 +161,20 @@ static void CheckCountdownLastSecond()
     Check(GetWarnRemain(&seconds) && seconds == 1, "countdown remains visible during its final second");
     testFileTime += 9000000;
     Check(!GetWarnRemain(&seconds) && seconds == 0, "countdown disappears at expiry");
+
+    const auto tagged = std::to_string(NowDotNetTicks() + 20000000) + "|10000|12000";
+    Check(WriteTextFile(Paths().warning.c_str(), tagged.c_str()), "write isolated monotonic countdown");
+    testUptime = 10500;
+    testFileTime += 36000000000;
+    Check(GetWarnRemain(&seconds) && seconds == 2, "a wall clock jump forward cannot expire a countdown");
+    testFileTime = 100000000;
+    testUptime = 11999;
+    Check(GetWarnRemain(&seconds) && seconds == 1, "a wall clock jump backward cannot extend a countdown");
+    testUptime = 12000;
+    Check(!GetWarnRemain(&seconds) && seconds == 0, "a monotonic countdown expires on schedule");
+    testUptime = 9999;
+    Check(!GetWarnRemain(&seconds), "a countdown created later in a previous uptime is ignored");
+    testUptime = 0;
     testFileTime = 0;
     DeleteFileW(Paths().warning.c_str());
 }

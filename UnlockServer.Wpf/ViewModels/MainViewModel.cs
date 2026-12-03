@@ -28,6 +28,7 @@ namespace UnlockServer.ViewModels
         private readonly DispatcherTimer _autoSaveTimer;
         private volatile int _monitorVersion;
         private bool _suspendAutoSave;
+        private bool _confirmedAutoStart;
 
         public ObservableCollection<BoundDevice> BoundDevices { get; } = new ObservableCollection<BoundDevice>();
 
@@ -145,6 +146,7 @@ namespace UnlockServer.ViewModels
         {
             _configService = ConfigService.Instance;
             _settings = _configService.LoadSettings();
+            _confirmedAutoStart = _settings.AutoStart;
 
             if (string.IsNullOrEmpty(_settings.Username))
                 _settings.Username = Environment.UserName;
@@ -190,8 +192,37 @@ namespace UnlockServer.ViewModels
         {
             if (_suspendAutoSave) return;
             if (e.PropertyName == nameof(AppSettings.Devices)) return;
+            if (e.PropertyName == nameof(AppSettings.AutoStart))
+            {
+                var enabled = Settings.AutoStart;
+                Application.Current?.Dispatcher?.BeginInvoke(new Action(() => ApplyAutoStart(enabled)));
+                return;
+            }
             _autoSaveTimer.Stop();
             _autoSaveTimer.Start();
+        }
+
+        private void ApplyAutoStart(bool enabled)
+        {
+            if (Settings.AutoStart != enabled) return;
+            if (AutoStartHelper.TryGetStatus(out var taskExists))
+            {
+                _confirmedAutoStart = taskExists;
+                if (enabled == taskExists) return;
+            }
+            if (enabled ? AutoStartHelper.AddStart() : AutoStartHelper.RemoveStart())
+            {
+                _confirmedAutoStart = enabled;
+                return;
+            }
+
+            if (AutoStartHelper.TryGetStatus(out taskExists))
+                _confirmedAutoStart = taskExists;
+            _suspendAutoSave = true;
+            try { Settings.AutoStart = _confirmedAutoStart; }
+            finally { _suspendAutoSave = false; }
+
+            ToastService.Show("开机自启设置失败，请检查 Windows 任务计划程序权限。");
         }
 
         private bool PersistSettings(bool saveLocalCredential = true)
