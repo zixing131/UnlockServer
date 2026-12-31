@@ -94,6 +94,10 @@
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
+    <Page Include="Views\DeviceRpaDialog.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
   </ItemGroup>
   <ItemGroup>
     <Compile Include="App.xaml.cs">
@@ -107,6 +111,8 @@
     <Compile Include="Models\BoundDevice.cs" />
     <Compile Include="Models\AppSettings.cs" />
     <Compile Include="Services\IBluetoothService.cs" />
+    <Compile Include="Services\AirPodsKeyImporter.cs" />
+    <Compile Include="Services\BluetoothLinkMonitor.cs" />
     <Compile Include="Services\BluetoothService.cs" />
     <Compile Include="Services\ConfigService.cs" />
     <Compile Include="Services\ConfigurationFiles.cs" />
@@ -127,7 +133,12 @@
       <DependentUpon>MessageDialog.xaml</DependentUpon>
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="Views\DeviceRpaDialog.xaml.cs">
+      <DependentUpon>DeviceRpaDialog.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="Utils\AESUtil.cs" />
+    <Compile Include="Utils\AirPodsProximity.cs" />
     <Compile Include="Utils\AutoStartHelper.cs" />
     <Compile Include="Utils\BluetoothDiscover.cs" />
     <Compile Include="Utils\LocalUnlock.cs" />

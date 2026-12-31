@@ -18,5 +18,6 @@
     <Compile Include="Program.cs" />
     <Compile Include="../../UnlockServer.Wpf/Utils/SessionUnlockChannel.cs" Link="SessionUnlockChannel.cs" />
     <Compile Include="../../UnlockServer.Wpf/Utils/RemoteUnlockPayload.cs" Link="RemoteUnlockPayload.cs" />
+    <Compile Include="../../UnlockServer.Wpf/Utils/AirPodsProximity.cs" Link="AirPodsProximity.cs" />
   </ItemGroup>
 </Project>

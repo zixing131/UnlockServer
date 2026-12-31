@@ -83,6 +83,7 @@ namespace UnlockServer
                 isUnlockBySoft = false;
             }
             dounlocking = false;
+            isLockBySoft = false;
             IsLocked = false;
 
             SessionUnlockAction?.Invoke();

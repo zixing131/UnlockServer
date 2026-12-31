@@ -34,6 +34,7 @@ namespace UnlockServer.Views
 
             // 订阅 ViewModel 事件
             _viewModel.OnRequestSearchDevice += ViewModel_OnRequestSearchDevice;
+            _viewModel.OnRequestConfigureDeviceRpa += ViewModel_OnRequestConfigureDeviceRpa;
             _viewModel.OnRequestShowWindow += ViewModel_OnRequestShowWindow;
             _viewModel.OnRequestExit += ViewModel_OnRequestExit;
 
@@ -188,6 +189,15 @@ namespace UnlockServer.Views
             if (deviceListWindow.ShowDialog() == true)
             {
                 _viewModel.AddBoundDevice(deviceListWindow.SelectedAddress, deviceListWindow.SelectedBluetoothType);
+            }
+        }
+
+        private void ViewModel_OnRequestConfigureDeviceRpa(object sender, BoundDevice device)
+        {
+            var dialog = new DeviceRpaDialog(device) { Owner = this };
+            if (dialog.ShowDialog() == true)
+            {
+                _viewModel.UpdateDeviceRpa(device, dialog.ResultIrkHex, dialog.ResultEncKeyHex, dialog.ResultRequireLidOpen);
             }
         }
 

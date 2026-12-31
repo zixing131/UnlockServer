@@ -630,6 +630,190 @@ class Program
                     "authentication failure reported success");
             });
         });
+        Test("zero lock and unlock delays execute immediately instead of falling back to defaults", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            manager.lockDelay = 0;
+            manager.unlockDelay = 0;
+            manager.actionWarnSeconds = 0;
+            manager.isautounlock = true;
+            Set(manager, "_deviceLeftTime", null);
+            Tick(manager);
+            Assert(WanClient.Locks == 1, "zero lockDelay did not lock immediately");
+
+            manager.sessionSwitchClass.IsLocked = true;
+            LocalUnlock.Available = true;
+            Nearby();
+            Set(manager, "_deviceEnteredTime", null);
+            Tick(manager);
+            FinishUnlock(manager);
+            Assert(LocalUnlock.Requests == 1, "zero unlockDelay did not unlock immediately");
+        });
+        Test("failed software unlock keeps isLockBySoft so automatic retries are not blocked by manuallock", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            manager.isautounlock = true;
+            manager.manuallock = true;
+            manager.actionWarnSeconds = 0;
+            manager.unlockDelay = 0;
+            manager.sessionSwitchClass.IsLocked = true;
+            manager.sessionSwitchClass.isLockBySoft = true;
+            LocalUnlock.Available = true;
+            LocalUnlock.UnlockResult = false;
+            Nearby();
+            Tick(manager);
+            FinishUnlock(manager);
+            Assert(LocalUnlock.Requests == 1 && manager.sessionSwitchClass.isLockBySoft,
+                "failed unlock cleared isLockBySoft before session actually unlocked");
+
+            Set(manager, "isunlockfail", false);
+            LocalUnlock.UnlockResult = true;
+            now += 10 * Stopwatch.Frequency;
+            Tick(manager);
+            FinishUnlock(manager);
+            Assert(LocalUnlock.Requests == 2, "retry after failed unlock was blocked by manuallock");
+        });
+        Test("session lock resets pre-lock presence timer so unlock delay starts fresh", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            manager.isautounlock = true;
+            manager.unlockDelay = 5;
+            manager.actionWarnSeconds = 0;
+            LocalUnlock.Available = true;
+            manager.Start();
+            try
+            {
+                Nearby();
+                Tick(manager);
+                now += 60 * Stopwatch.Frequency;
+                manager.sessionSwitchClass.IsLocked = true;
+                manager.sessionSwitchClass.SessionLockAction();
+                Tick(manager);
+                Assert(LocalUnlock.Requests == 0, "stale pre-lock presence triggered instant unlock after lock");
+                now += 5 * Stopwatch.Frequency;
+                Tick(manager);
+                FinishUnlock(manager);
+                Assert(LocalUnlock.Requests == 1, "unlock did not run after fresh unlockDelay elapsed");
+            }
+            finally { manager.Stop(); }
+        });
+        Test("AirPods RPA resolver matches Bluetooth spec vector in both byte orders and verifies encrypted adverts", () =>
+        {
+            const string specIrkBigEndian = "EC0234A357C8AD05341010A60A397D9B";
+            const string specIrkAapLittleEndian = "9B7D390AA610103405ADC857A33402EC";
+            const ulong rpa = 0x7081940DFBAAL;
+
+            Assert(AirPodsProximity.TryParseKeyHex(specIrkBigEndian, out var irkBe) &&
+                AirPodsProximity.ResolvesRpa(irkBe, rpa), "big-endian spec IRK failed to resolve RPA");
+            Assert(AirPodsProximity.TryParseKeyHex(specIrkAapLittleEndian, out var irkLe) &&
+                AirPodsProximity.ResolvesRpa(irkLe, rpa), "little-endian AAP IRK failed to resolve RPA");
+            Assert(!AirPodsProximity.ResolvesRpa(irkBe, rpa ^ 1), "non-matching RPA resolved falsely");
+
+            var encKey = Enumerable.Repeat((byte)0x3C, 16).ToArray();
+            var plain = new byte[16];
+            plain[1] = 83;
+            plain[2] = 0x80 | 91;
+            plain[3] = 64;
+            var encrypted = AirPodsProximity.AesEcbTransform(encKey, plain, encrypt: true);
+
+            // AirPods Pro 3 (0x2027), left-first (0x20), clear nibbles L=8 R=9 case=6, lid open (byte[8]=0x00)
+            var payload = new byte[27];
+            payload[0] = 0x07; payload[1] = 0x19; payload[2] = 0x01;
+            payload[3] = 0x27; payload[4] = 0x20;
+            payload[5] = 0x20; payload[6] = 0x98; payload[7] = 0x26; payload[8] = 0x00;
+            Buffer.BlockCopy(encrypted, 0, payload, 11, 16);
+
+            Assert(AirPodsProximity.TryParseAdvert(payload, encKey, out var info) &&
+                info.ModelName == "AirPods Pro 3" && info.IsLidOpen && !info.InClosedCase &&
+                info.VerifiedByEncKey && info.LeftPercent == 83 && info.RightPercent == 91 && info.CasePercent == 64,
+                "valid encrypted AirPods advert did not parse");
+
+            var wrongKey = Enumerable.Repeat((byte)0x3D, 16).ToArray();
+            Assert(!AirPodsProximity.TryParseAdvert(payload, wrongKey, out _),
+                "wrong ENC_KEY did not reject mismatched encrypted payload");
+        });
+        Test("AirPods lid tracker debounces transient close while taking buds out and closes immediately when both buds are inside", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var resolver = new BluetoothRpaResolver(() => now);
+            const string irk = "EC0234A357C8AD05341010A60A397D9B";
+            const ulong rpa = 0x7081940DFBAAL;
+            resolver.Configure(new[] { Tuple.Create(Address, irk, "") });
+
+            byte[] MakePayload(byte status, byte lid)
+            {
+                var p = new byte[27];
+                p[0] = 0x07; p[1] = 0x19; p[2] = 0x01;
+                p[3] = 0x24; p[4] = 0x20; // AirPods Pro 2
+                p[5] = status; p[6] = 0x88; p[7] = 0x07; p[8] = lid;
+                return p;
+            }
+
+            // Lid opens -> EffectiveLidOpen = true
+            Assert(resolver.TryResolve(rpa, true, MakePayload(0x30, 0x00), out var opened) &&
+                opened.CanonicalAddress == Address && opened.EffectiveLidOpen && !opened.EffectiveInClosedCase,
+                "open-lid advert did not resolve as open");
+
+            // Transient lid=closed while only one bud is in case (status 0x30, not both-in-case) stays open for 1s
+            now += (long)(0.4 * Stopwatch.Frequency);
+            Assert(resolver.TryResolve(rpa, true, MakePayload(0x30, 0x08), out var transientClose) &&
+                transientClose.EffectiveLidOpen, "transient lid-closed glitch closed before 1s debounce");
+
+            now += (long)(1.1 * Stopwatch.Frequency);
+            Assert(resolver.TryResolve(rpa, true, MakePayload(0x30, 0x08), out var debouncedClose) &&
+                !debouncedClose.EffectiveLidOpen, "sustained lid-closed did not transition to closed");
+
+            // Open again, then both buds placed back in closed case (status bit 0x04 + lid 0x08) -> closes immediately
+            Assert(resolver.TryResolve(rpa, true, MakePayload(0x20, 0x00), out var reopened) && reopened.EffectiveLidOpen,
+                "re-opening lid did not restore open state");
+            Assert(resolver.TryResolve(rpa, true, MakePayload(0x24, 0x08), out var closedCase) &&
+                !closedCase.EffectiveLidOpen && closedCase.EffectiveInClosedCase,
+                "closing case with both buds inside did not immediately mark closed");
+        });
+        Test("UnlockManager enables dual scan for Classic AirPods with IRK and enforces RequireLidOpen", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            manager.isautounlock = true;
+            manager.unlockDelay = 0;
+            manager.actionWarnSeconds = 0;
+            manager.sessionSwitchClass.IsLocked = true;
+            LocalUnlock.Available = true;
+
+            manager.SetBoundDevices(new[]
+            {
+                new BoundDevice
+                {
+                    Name = "AirPods Pro",
+                    Address = Address,
+                    BluetoothType = 1,
+                    Enabled = true,
+                    IrkHex = "EC0234A357C8AD05341010A60A397D9B",
+                    RequireLidOpen = true
+                }
+            });
+            Assert(manager.bletype == 0, "Classic AirPods with IRK did not enable dual Classic+BLE scan");
+
+            var airPods = new BluetoothDeviceModel
+            {
+                Address = Address, Name = "AirPods Pro", Type = "BLE", Rssi = -48,
+                LastSeen = DateTime.Now, IsAirPodsAdvert = true, LidOpen = false, InClosedCase = true,
+                ProximityHint = "盒盖已合"
+            };
+            BluetoothService.Shared.Devices.Add(airPods);
+            Tick(manager);
+            Assert(LocalUnlock.Requests == 0, "closed AirPods case unlocked while RequireLidOpen was enabled");
+
+            airPods.LidOpen = true;
+            airPods.InClosedCase = false;
+            airPods.ProximityHint = "已开盒";
+            Tick(manager);
+            FinishUnlock(manager);
+            Assert(LocalUnlock.Requests == 1, "opening AirPods lid did not unlock");
+        });
         Console.WriteLine("All regression scenarios passed (OS/Bluetooth side effects simulated).");
     }
 }

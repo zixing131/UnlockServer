@@ -157,6 +157,7 @@ namespace UnlockServer.Services
         public void AddScanUser(bool discovery = false) { Users++; }
         public void RemoveScanUser(bool discovery = false) { Users--; }
         public void PinAddresses(IEnumerable<string> addresses) { }
+        public void ConfigureDeviceKeys(IEnumerable<BoundDevice> devices) { }
         public bool IsAddressConnected(string address) => false;
         public bool LooksLikeScanStall() => Stall;
         public List<BluetoothDeviceModel> GetDevices() => new List<BluetoothDeviceModel>(Devices);

@@ -57,13 +57,13 @@ namespace UnlockServer
         public int lockDelay
         {
             get => (int)LockDelayTime.TotalSeconds;
-            set => LockDelayTime = TimeSpan.FromSeconds(value > 0 ? value : 15);
+            set => LockDelayTime = TimeSpan.FromSeconds(value >= 0 ? value : 15);
         }
 
         public int unlockDelay
         {
             get => (int)UnlockDelayTime.TotalSeconds;
-            set => UnlockDelayTime = TimeSpan.FromSeconds(value > 0 ? value : 3);
+            set => UnlockDelayTime = TimeSpan.FromSeconds(value >= 0 ? value : 3);
         }
 
         private const long NoTimestamp = long.MinValue;
@@ -133,6 +133,7 @@ namespace UnlockServer
                 if (_bluetooth != null)
                 {
                     _bluetooth.BluetoothType = bletype;
+                    _bluetooth.ConfigureDeviceKeys(_bound);
                     _bluetooth.PinAddresses(_bound.Where(x => x.Enabled).Select(x => x.Address));
                 }
                 LogHelper.WriteLine($"绑定设备 {_bound.Count} 台，扫描模式 {bletype}");
@@ -157,9 +158,16 @@ namespace UnlockServer
                 bletype = ResolveScanType();
                 _bluetooth = UnlockServer.Services.BluetoothService.Shared;
                 _bluetooth.BluetoothType = bletype;
+                _bluetooth.ConfigureDeviceKeys(_bound);
                 _bluetooth.PinAddresses(_bound.Where(x => x.Enabled).Select(x => x.Address));
                 sessionSwitchClass.SessionLockAction = () =>
                 {
+                    lock (lockLock)
+                    {
+                        _deviceEnteredTime = null;
+                        _userCancelledUnlock = false;
+                        DismissPending();
+                    }
                     LocalUnlock.ClearUnlockHint();
                     _bluetooth?.NotifySessionLocked();
                 };
@@ -285,7 +293,8 @@ namespace UnlockServer
             var enabled = _bound.Where(d => d.Enabled).ToList();
             if (enabled.Count == 0) return 0;
             bool hasClassic = enabled.Any(d => d.BluetoothType == 1);
-            bool hasBle = enabled.Any(d => d.BluetoothType != 1);
+            // 配置了 BLE RPA IRK 的经典设备（如 AirPods）需要同时监听 BLE 广播与经典链路
+            bool hasBle = enabled.Any(d => d.BluetoothType != 1 || d.HasIrk);
             if (hasClassic && hasBle) return 0;
             return hasClassic ? 1 : 2;
         }
@@ -346,14 +355,30 @@ namespace UnlockServer
                     {
                         inRange = true;
                         freshHere = true;
-                        status = rssi > -100 ? $"{rssi} dBm · 已连接" : "已连接";
+                        var hint = found != null && found.IsAirPodsAdvert && !string.IsNullOrEmpty(found.ProximityHint)
+                            ? $" · {found.ProximityHint}"
+                            : "";
+                        status = rssi > -100 ? $"{rssi} dBm · 已连接{hint}" : $"已连接{hint}";
                     }
                     else if (hasRecentSignal)
                     {
-                        _inRangeByAddress.TryGetValue(bound.Address, out var previous);
-                        inRange = rssi > -100 && ApplyHysteresis(bound.Address, rssi, previous);
-                        freshHere = inRange;
-                        status = $"{rssi} dBm";
+                        if (bound.RequireLidOpen && found.IsAirPodsAdvert &&
+                            (found.InClosedCase || found.LidOpen == false))
+                        {
+                            inRange = false;
+                            freshHere = false;
+                            status = "盒盖已合";
+                        }
+                        else
+                        {
+                            _inRangeByAddress.TryGetValue(bound.Address, out var previous);
+                            inRange = rssi > -100 && ApplyHysteresis(bound.Address, rssi, previous);
+                            freshHere = inRange;
+                            var hint = found.IsAirPodsAdvert && !string.IsNullOrEmpty(found.ProximityHint)
+                                ? $" · {found.ProximityHint}"
+                                : "";
+                            status = $"{rssi} dBm{hint}";
+                        }
                     }
                     else
                     {
@@ -793,7 +818,6 @@ namespace UnlockServer
             if (sessionSwitchClass != null)
             {
                 sessionSwitchClass.dounlocking = true;
-                sessionSwitchClass.isLockBySoft = false;
             }
 
             var previous = _unlockWorker;

@@ -724,6 +724,68 @@ class WindowsServiceSmoke
                 "clearing the last watcher drops the cached connection");
             Check(service.GetDeviceByAddress(Address).LastSeen == seen, "connection changes do not refresh RSSI age");
 
+            // HCI ACL link events immediately override stale watcher Classic state and avoid 12s disconnect stall.
+            service.PinAddress(Address);
+            Call(service, "SetWatcherConnection", Address, "Classic", true);
+            Call(service, "OnHciLinkChanged", Address, (byte)1, true);
+            Check(service.IsAddressConnected(Address), "HCI ACL up marks device connected");
+            Set(service, "_lastAdvertisement", Stopwatch.GetTimestamp() - 120 * Stopwatch.Frequency);
+            Set(service, "_stallSince", long.MinValue);
+            Call(service, "OnHciLinkChanged", Address, (byte)1, false);
+            Check(!service.IsAddressConnected(Address) && !service.GetDeviceByAddress(Address).IsConnected,
+                "HCI ACL down overrides stale Classic watcher state immediately");
+            Check(!service.LooksLikeScanStall(),
+                "explicit pinned HCI disconnect does not trigger 12s scan-stall grace");
+
+            var monitorType = typeof(BluetoothService).Assembly.GetType("UnlockServer.Services.BluetoothLinkMonitor", true);
+            using (var monitor = (IDisposable)Activator.CreateInstance(monitorType,
+                new Action<string, byte, bool>((_, __, ___) => { }), new Action<bool>(_ => { })))
+            {
+                monitorType.GetMethod("Start").Invoke(monitor, null);
+                var queryArgs = new object[] { "00:00:00:00:00:00", false };
+                var queried = (bool)monitorType.GetMethod("TryQueryClassicConnected").Invoke(null, queryArgs);
+                Check(!queried && !(bool)queryArgs[1], "kernel Classic query safely rejects zero/unpaired address");
+            }
+            Check(true, "BluetoothLinkMonitor starts and disposes cleanly");
+
+            // Real BluetoothService RPA resolution + AirPods lid-open / closed-case state updates
+            const string airPodsMac = "AA:BB:CC:DD:EE:11";
+            const string specIrk = "EC0234A357C8AD05341010A60A397D9B";
+            const ulong rpaAddress = 0x7081940DFBAAL;
+            service.ConfigureDeviceKeys(new[]
+            {
+                new BoundDevice { Name = "My AirPods", Address = airPodsMac, BluetoothType = 1, Enabled = true, IrkHex = specIrk, RequireLidOpen = true }
+            });
+            var openPayload = new byte[27];
+            openPayload[0] = 0x07; openPayload[1] = 0x19; openPayload[2] = 0x01;
+            openPayload[3] = 0x24; openPayload[4] = 0x20;
+            openPayload[5] = 0x20; openPayload[6] = 0x88; openPayload[7] = 0x08; openPayload[8] = 0x00;
+            Call(service, "HandleAdvertisement", rpaAddress, true, (short)-52, "", openPayload, DateTime.UtcNow.AddSeconds(-1));
+            var resolvedDev = service.GetDeviceByAddress(airPodsMac);
+            Check(resolvedDev != null && resolvedDev.IsAirPodsAdvert && resolvedDev.LidOpen == true &&
+                !resolvedDev.InClosedCase && resolvedDev.Rssi == -52 && resolvedDev.AirPodsModel == "AirPods Pro 2",
+                "BluetoothService resolves AirPods RPA advert to bound canonical MAC and detects open lid");
+
+            var closedPayload = (byte[])openPayload.Clone();
+            closedPayload[5] = 0x24; // both buds in case
+            closedPayload[8] = 0x08; // lid closed
+            Call(service, "HandleAdvertisement", rpaAddress, true, (short)-54, "", closedPayload, DateTime.UtcNow);
+            var closedDev = service.GetDeviceByAddress(airPodsMac);
+            Check(closedDev != null && closedDev.LidOpen == false && closedDev.InClosedCase && closedDev.ProximityHint == "盒盖已合",
+                "BluetoothService immediately detects closed AirPods case from RPA advert");
+
+            // Parse wair-pods 40-byte keys.bin plaintext format
+            var importerType = typeof(BluetoothService).Assembly.GetType("UnlockServer.Services.AirPodsKeyImporter", true);
+            var record = new byte[40];
+            Buffer.BlockCopy(BitConverter.GetBytes(0xAABBCCDDEE11UL), 0, record, 0, 8);
+            var irkLittle = Enumerable.Range(0, 16).Select(i => (byte)(i + 1)).ToArray();
+            var encBytes = Enumerable.Range(0, 16).Select(i => (byte)(0xA0 + i)).ToArray();
+            Buffer.BlockCopy(irkLittle, 0, record, 8, 16);
+            Buffer.BlockCopy(encBytes, 0, record, 24, 16);
+            var parsed = (System.Collections.IDictionary)importerType.GetMethod("ParseWairPodsKeysPlaintext",
+                BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { record });
+            Check(parsed.Contains(airPodsMac), "AirPodsKeyImporter parses wair-pods keys.bin records accurately");
+
             var generation = (int)Get(service, "_scanGeneration");
             Set(service, "_pinnedAttachGeneration", generation);
             service.PinAddress(Address);

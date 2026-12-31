@@ -5,12 +5,14 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32;
 using UnlockServer.Models;
 using UnlockServer;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Enumeration;
 using Windows.Foundation.Metadata;
+using Windows.Storage.Streams;
 using InTheHand.Net.Sockets;
 
 namespace UnlockServer.Services
@@ -57,6 +59,13 @@ namespace UnlockServer.Services
             new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, byte> _classicConnections =
             new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, bool> _hciAclState =
+            new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, bool> _hciLeState =
+            new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private readonly BluetoothRpaResolver _rpaResolver = new BluetoothRpaResolver();
+        private BluetoothLinkMonitor _linkMonitor;
+        private bool _powerSubscribed;
         private readonly object _scanLock = new object();
         private readonly System.Timers.Timer _cleanupTimer;
         private readonly System.Timers.Timer _keepAliveTimer;
@@ -68,6 +77,7 @@ namespace UnlockServer.Services
         private int EffectiveBluetoothType => _discoveryUsers > 0 ? 0 : _bluetoothType;
         private long _lastAdvertisement = NoTimestamp;
         private long _lastWatcherActivity = NoTimestamp;
+        private long _lastLinkActivity = NoTimestamp;
         private long _startedAt = NoTimestamp;
         private long _lastAdvRestart = NoTimestamp;
         private long _lastWatcherRestart = NoTimestamp;
@@ -117,6 +127,11 @@ namespace UnlockServer.Services
             get
             {
                 if (HasConnectedPinned()) return true;
+                if (EffectiveBluetoothType == 1 &&
+                    ((_linkMonitor != null && _linkMonitor.HasActiveRadio) || !WatcherStopped(_classicWatcher)))
+                    return true;
+                if (ElapsedSeconds(_lastLinkActivity) <= ScanSilenceThresholdSeconds)
+                    return true;
                 // Device enumeration metadata is not proof that BLE advertisements are arriving.
                 var newest = EffectiveBluetoothType == 1 ? _lastWatcherActivity : _lastAdvertisement;
                 if (newest == NoTimestamp)
@@ -154,8 +169,25 @@ namespace UnlockServer.Services
                         .Where(n => !string.IsNullOrEmpty(n)),
                     StringComparer.OrdinalIgnoreCase);
                 ReleaseUnpinnedHolds();
+                SyncKernelClassicConnections();
                 AttachPinnedDevices();
             }
+        }
+
+        public void ConfigureDeviceKeys(IEnumerable<BoundDevice> devices)
+        {
+            var bindings = new List<Tuple<string, string, string>>();
+            if (devices != null)
+            {
+                foreach (var d in devices)
+                {
+                    if (d == null || !d.Enabled || string.IsNullOrWhiteSpace(d.IrkHex)) continue;
+                    var normalized = BluetoothDiscover.NormalizeAddress(d.Address);
+                    if (string.IsNullOrEmpty(normalized)) continue;
+                    bindings.Add(Tuple.Create(normalized, d.IrkHex, d.EncKeyHex));
+                }
+            }
+            _rpaResolver.Configure(bindings);
         }
 
         public bool IsAddressConnected(string address)
@@ -167,18 +199,11 @@ namespace UnlockServer.Services
         private bool IsConnected(string n)
         {
             if (!IsScanning) return false;
-            if (_heldLe.TryGetValue(n, out var le))
+            if (_hciAclState.TryGetValue(n, out var aclConnected))
             {
-                try
-                {
-                    if (le.ConnectionStatus == BluetoothConnectionStatus.Connected)
-                        return true;
-                }
-                catch { }
+                if (aclConnected) return true;
             }
-            else if (_leConnections.ContainsKey(n)) return true;
-
-            if (_heldClassic.TryGetValue(n, out var classic))
+            else if (_heldClassic.TryGetValue(n, out var classic))
             {
                 try
                 {
@@ -188,6 +213,21 @@ namespace UnlockServer.Services
                 catch { }
             }
             else if (_classicConnections.ContainsKey(n)) return true;
+
+            if (_hciLeState.TryGetValue(n, out var leHciConnected))
+            {
+                if (leHciConnected) return true;
+            }
+            else if (_heldLe.TryGetValue(n, out var le))
+            {
+                try
+                {
+                    if (le.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                        return true;
+                }
+                catch { }
+            }
+            else if (_leConnections.ContainsKey(n)) return true;
             return false;
         }
 
@@ -224,6 +264,14 @@ namespace UnlockServer.Services
         private void NoteWatcherActivity()
         {
             _lastWatcherActivity = Stopwatch.GetTimestamp();
+        }
+
+        private void NoteLinkActivity()
+        {
+            var now = Stopwatch.GetTimestamp();
+            _lastLinkActivity = now;
+            _lastWatcherActivity = now;
+            ClearStall();
         }
 
         public void AddScanUser(bool discovery = false)
@@ -267,6 +315,7 @@ namespace UnlockServer.Services
 
         public void StartScan()
         {
+            BluetoothLinkMonitor monitorToStart = null;
             lock (_scanLock)
             {
                 if (IsScanning || _isDisposed) return;
@@ -275,35 +324,63 @@ namespace UnlockServer.Services
                 _startedAt = Stopwatch.GetTimestamp();
                 _lastAdvertisement = NoTimestamp;
                 _lastWatcherActivity = NoTimestamp;
+                _lastLinkActivity = NoTimestamp;
                 _lastAdvRestart = NoTimestamp;
                 _lastWatcherRestart = NoTimestamp;
                 _lastPinnedAttach = NoTimestamp;
                 _holdUntil = NoTimestamp;
                 ClearStall();
                 IsScanning = true;
+                if (!_powerSubscribed)
+                {
+                    try
+                    {
+                        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+                        _powerSubscribed = true;
+                    }
+                    catch { }
+                }
+                if (_linkMonitor == null)
+                {
+                    monitorToStart = new BluetoothLinkMonitor(OnHciLinkChanged, OnRadioChanged);
+                    _linkMonitor = monitorToStart;
+                }
                 SyncWatchers();
+                SyncKernelClassicConnections();
                 LoadPairedDevices(_scanGeneration, EffectiveBluetoothType);
                 AttachPinnedDevices();
                 _cleanupTimer.Start();
                 _keepAliveTimer.Start();
                 LogHelper.WriteLine($"设备扫描已启动，类型: {TypeLabel(EffectiveBluetoothType)}");
             }
+            monitorToStart?.Start();
         }
 
         public void StopScan()
         {
+            BluetoothLinkMonitor monitorToDispose;
             lock (_scanLock)
             {
                 IsScanning = false;
                 _scanGeneration++;
                 _attachPinnedAgain = false;
                 _holdUntil = NoTimestamp;
+                _lastLinkActivity = NoTimestamp;
                 _cleanupTimer.Stop();
                 _keepAliveTimer.Stop();
+                if (_powerSubscribed)
+                {
+                    try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
+                    _powerSubscribed = false;
+                }
+                monitorToDispose = _linkMonitor;
+                _linkMonitor = null;
                 StopWatchers();
+                ClearHciStates();
                 ReleaseHeldDevices();
                 LogHelper.WriteLine("蓝牙扫描已停止");
             }
+            monitorToDispose?.Dispose();
         }
 
         public void RestartWatchers(string reason = "refresh", bool force = false)
@@ -483,6 +560,7 @@ namespace UnlockServer.Services
 
                 TryApplyLowLatency(_advWatcher);
                 _advWatcher.Received += AdvWatcher_Received;
+                _advWatcher.Stopped += AdvWatcher_Stopped;
                 _advWatcher.Start();
                 LogHelper.WriteLine("BLE 广播扫描（Active + RSSI 滤波）已启动");
             }
@@ -520,28 +598,128 @@ namespace UnlockServer.Services
             }
         }
 
+        private void AdvWatcher_Stopped(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs args)
+        {
+            bool shouldRecover;
+            lock (_scanLock)
+            {
+                shouldRecover = IsScanning && !_isDisposed && ReferenceEquals(sender, _advWatcher);
+            }
+            if (!shouldRecover) return;
+            LogHelper.WriteLine($"BLE 广播扫描停止: {args.Error}");
+            Task.Run(() => RestartAdvertisementWatcher($"watcher stopped ({args.Error})"));
+        }
+
+        private static readonly System.Reflection.PropertyInfo AdvAddressTypeProperty =
+            typeof(BluetoothLEAdvertisementReceivedEventArgs).GetProperty("BluetoothAddressType");
+
+        private static bool IsRandomAdvertisementAddress(BluetoothLEAdvertisementReceivedEventArgs args)
+        {
+            try
+            {
+                if (AdvAddressTypeProperty != null)
+                    return Convert.ToInt32(AdvAddressTypeProperty.GetValue(args)) == 1;
+            }
+            catch { }
+            // 旧版 Windows WinMD 不暴露 BluetoothAddressType 时，回退到 RPA 最高两位 01 检查（后续再由 IRK AES-128 哈希验证）。
+            return ((args.BluetoothAddress >> 46) & 0x3) == 0x1;
+        }
+
         private void AdvWatcher_Received(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
         {
-            // WinRT reports 127 for out-of-range devices.
+            // WinRT reports 127 / -127 for out-of-range devices.
             if (!IsValidRssi(args.RawSignalStrengthInDBm)) return;
-            var address = BluetoothDiscover.FormatFromUlong(args.BluetoothAddress);
-            if (string.IsNullOrEmpty(address)) return;
 
             var name = args.Advertisement?.LocalName;
             var observedAt = args.Timestamp.UtcDateTime;
+            var isRandom = IsRandomAdvertisementAddress(args);
+            var applePayload = TryReadAppleManufacturerData(args.Advertisement);
+
             lock (_scanLock)
             {
                 if (!IsScanning || !ReferenceEquals(sender, _advWatcher)) return;
-                var signalTime = GetSignalTimestamp(observedAt, DateTime.UtcNow, Stopwatch.GetTimestamp());
-                if (!signalTime.HasValue) return;
-                if (signalTime.Value > _lastAdvertisement)
-                {
-                    _lastAdvertisement = signalTime.Value;
-                    if (ElapsedSeconds(_lastAdvertisement) <= ScanSilenceThresholdSeconds)
-                        ClearStall();
-                }
-                Upsert(address, name, args.RawSignalStrengthInDBm, "BLE", null, observedAt, signalTime: signalTime);
+                HandleAdvertisementCore(args.BluetoothAddress, isRandom, args.RawSignalStrengthInDBm, name, applePayload, observedAt);
             }
+        }
+
+        internal void HandleAdvertisement(ulong rawAddress, bool isRandomAddress, short rssi, string localName,
+            byte[] applePayload, DateTime observedAt)
+        {
+            if (!IsValidRssi(rssi)) return;
+            lock (_scanLock)
+            {
+                if (!IsScanning) return;
+                HandleAdvertisementCore(rawAddress, isRandomAddress, rssi, localName, applePayload, observedAt);
+            }
+        }
+
+        private void HandleAdvertisementCore(ulong rawAddress, bool isRandomAddress, short rssi, string localName,
+            byte[] applePayload, DateTime observedAt)
+        {
+            var address = BluetoothDiscover.FormatFromUlong(rawAddress);
+            if (string.IsNullOrEmpty(address)) return;
+
+            var signalTime = GetSignalTimestamp(observedAt, DateTime.UtcNow, Stopwatch.GetTimestamp());
+            if (!signalTime.HasValue) return;
+            if (signalTime.Value > _lastAdvertisement)
+            {
+                _lastAdvertisement = signalTime.Value;
+                if (ElapsedSeconds(_lastAdvertisement) <= ScanSilenceThresholdSeconds)
+                    ClearStall();
+            }
+
+            if (_rpaResolver.TryResolve(rawAddress, isRandomAddress, applePayload, out var resolved))
+            {
+                var displayName = !string.IsNullOrEmpty(localName)
+                    ? localName
+                    : resolved.AirPods?.ModelName;
+                if (resolved.AirPods != null)
+                {
+                    var previous = _devices.TryGetValue(resolved.CanonicalAddress, out var prevModel) ? prevModel : null;
+                    if (previous == null || previous.LidOpen != resolved.EffectiveLidOpen ||
+                        previous.InClosedCase != resolved.EffectiveInClosedCase)
+                    {
+                        LogHelper.WriteLine(
+                            $"AirPods RPA 解析: {resolved.CanonicalAddress} ({resolved.AirPods.ModelName}) -> {resolved.ProximityHint}, {rssi} dBm");
+                    }
+                }
+                UpsertCore(resolved.CanonicalAddress, displayName, rssi, "BLE", null, observedAt,
+                    false, signalTime, resolved);
+                return;
+            }
+
+            if (string.IsNullOrEmpty(localName) && applePayload != null &&
+                AirPodsProximity.TryParseAdvert(applePayload, null, out var unkeyedAirPods))
+            {
+                localName = unkeyedAirPods.ModelName;
+            }
+
+            Upsert(address, localName, rssi, "BLE", null, observedAt, signalTime: signalTime);
+        }
+
+        private static byte[] TryReadAppleManufacturerData(BluetoothLEAdvertisement advertisement)
+        {
+            try
+            {
+                var list = advertisement?.ManufacturerData;
+                if (list == null || list.Count == 0) return null;
+                foreach (var section in list)
+                {
+                    if (section.CompanyId != AirPodsProximity.AppleCompanyId || section.Data == null)
+                        continue;
+                    var length = section.Data.Length;
+                    if (length == 0) continue;
+                    var bytes = new byte[length];
+                    using (var reader = DataReader.FromBuffer(section.Data))
+                    {
+                        reader.ReadBytes(bytes);
+                    }
+                    if (AirPodsProximity.IsValidAirPodsPayload(bytes))
+                        return bytes;
+                }
+            }
+            catch { }
+            return null;
         }
 
         private void OnWatcherAdded(DeviceInformation deviceInfo, string type)
@@ -636,26 +814,133 @@ namespace UnlockServer.Services
         {
             if (string.IsNullOrEmpty(address)) return;
             var connections = WatcherConnections(type);
+            var had = connections.ContainsKey(address);
             if (connected)
                 connections[address] = 1;
             else
                 connections.TryRemove(address, out _);
+            if (had != connected && IsPinned(address))
+                NoteLinkActivity();
             RefreshConnectionState(address);
         }
 
         private void RefreshConnectionState(string address)
         {
             var connected = IsConnected(address);
-            if (_devices.TryGetValue(address, out var device) && device.IsConnected != connected)
+            if (_devices.TryGetValue(address, out var device))
             {
-                _devices.AddOrUpdate(address, device, (_, current) =>
+                if (device.IsConnected != connected)
                 {
-                    var copy = current.Copy();
-                    copy.IsConnected = connected;
-                    return copy;
-                });
-                LogHelper.WriteLine($"蓝牙连接变化: {address} {(connected ? "已连接" : "已断开")}");
+                    _devices.AddOrUpdate(address, device, (_, current) =>
+                    {
+                        var copy = current.Copy();
+                        copy.IsConnected = connected;
+                        return copy;
+                    });
+                    LogHelper.WriteLine($"蓝牙连接变化: {address} {(connected ? "已连接" : "已断开")}");
+                }
             }
+            else if (IsPinned(address) && connected)
+            {
+                LogHelper.WriteLine($"蓝牙连接变化: {address} 已连接");
+            }
+        }
+
+        private void OnHciLinkChanged(string address, byte connectionType, bool connected)
+        {
+            lock (_scanLock)
+            {
+                if (!IsScanning || _isDisposed) return;
+                if (connectionType == BluetoothLinkMonitor.HciConnectionTypeAcl)
+                {
+                    var changed = !_hciAclState.TryGetValue(address, out var previous) || previous != connected;
+                    _hciAclState[address] = connected;
+                    if (!connected)
+                        _classicConnections.TryRemove(address, out _);
+                    if (changed && IsPinned(address))
+                    {
+                        NoteLinkActivity();
+                        LogHelper.WriteLine($"HCI 经典链路变化: {address} {(connected ? "已连接" : "已断开")}");
+                    }
+                    RefreshConnectionState(address);
+                }
+                else if (connectionType == BluetoothLinkMonitor.HciConnectionTypeLe)
+                {
+                    var changed = !_hciLeState.TryGetValue(address, out var previous) || previous != connected;
+                    _hciLeState[address] = connected;
+                    if (!connected)
+                        _leConnections.TryRemove(address, out _);
+                    if (changed && IsPinned(address))
+                    {
+                        NoteLinkActivity();
+                        LogHelper.WriteLine($"HCI BLE 链路变化: {address} {(connected ? "已连接" : "已断开")}");
+                    }
+                    RefreshConnectionState(address);
+                }
+            }
+        }
+
+        private void OnRadioChanged(bool arrived)
+        {
+            if (arrived)
+            {
+                RecoverAfterRadioOrPower("bluetooth radio arrived");
+                return;
+            }
+
+            lock (_scanLock)
+            {
+                if (!IsScanning || _isDisposed) return;
+                ClearHciStates();
+                SyncKernelClassicConnections();
+                ReleaseHeldDevices();
+            }
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume)
+                Task.Run(() => RecoverAfterRadioOrPower("system resume"));
+        }
+
+        private void RecoverAfterRadioOrPower(string reason)
+        {
+            lock (_scanLock)
+            {
+                if (!IsScanning || _isDisposed) return;
+                LogHelper.WriteLine($"恢复蓝牙链路与扫描: {reason}");
+                ReleaseHeldDevices();
+                SyncKernelClassicConnections();
+                AttachPinnedDevices();
+                RestartWatchers(reason, force: true);
+            }
+        }
+
+        private void SyncKernelClassicConnections()
+        {
+            if (!IsScanning || _isDisposed) return;
+            foreach (var address in _pinned)
+            {
+                if (!BluetoothLinkMonitor.TryQueryClassicConnected(address, out var connected))
+                    continue;
+
+                var changed = !_hciAclState.TryGetValue(address, out var previous) || previous != connected;
+                _hciAclState[address] = connected;
+                if (!connected)
+                    _classicConnections.TryRemove(address, out _);
+                if (changed)
+                    NoteLinkActivity();
+                RefreshConnectionState(address);
+            }
+        }
+
+        private void ClearHciStates()
+        {
+            var affected = _hciAclState.Keys.Concat(_hciLeState.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            _hciAclState.Clear();
+            _hciLeState.Clear();
+            foreach (var address in affected)
+                RefreshConnectionState(address);
         }
 
         private bool HasConnectedPinned()
@@ -675,6 +960,7 @@ namespace UnlockServer.Services
             try
             {
                 if (!IsScanning || _isDisposed) return;
+                SyncKernelClassicConnections();
                 PollHeldConnections();
                 bool enumerationStopped =
                     (EffectiveBluetoothType != 2 && WatcherStopped(_classicWatcher)) ||
@@ -830,6 +1116,11 @@ namespace UnlockServer.Services
                 {
                     var address = BluetoothDiscover.FormatFromUlong(sender.BluetoothAddress);
                     if (!_heldLe.TryGetValue(address, out var current) || !ReferenceEquals(sender, current)) return;
+                    var connected = sender.ConnectionStatus == BluetoothConnectionStatus.Connected;
+                    _hciLeState[address] = connected;
+                    if (!connected)
+                        _leConnections.TryRemove(address, out _);
+                    NoteLinkActivity();
                     RefreshConnectionState(address);
                 }
                 catch (Exception ex)
@@ -848,6 +1139,13 @@ namespace UnlockServer.Services
                 {
                     var address = BluetoothDiscover.FormatFromUlong(sender.BluetoothAddress);
                     if (!_heldClassic.TryGetValue(address, out var current) || !ReferenceEquals(sender, current)) return;
+                    var connected = BluetoothLinkMonitor.TryQueryClassicConnected(address, out var kernelConnected)
+                        ? kernelConnected
+                        : sender.ConnectionStatus == BluetoothConnectionStatus.Connected;
+                    _hciAclState[address] = connected;
+                    if (!connected)
+                        _classicConnections.TryRemove(address, out _);
+                    NoteLinkActivity();
                     RefreshConnectionState(address);
                 }
                 catch (Exception ex)
@@ -914,6 +1212,12 @@ namespace UnlockServer.Services
         private void Upsert(string address, string name, short rssi, string type, bool? paired,
             DateTime observedAt = default, bool fromWatcher = false, long? signalTime = null)
         {
+            UpsertCore(address, name, rssi, type, paired, observedAt, fromWatcher, signalTime, null);
+        }
+
+        private void UpsertCore(string address, string name, short rssi, string type, bool? paired,
+            DateTime observedAt, bool fromWatcher, long? signalTime, AirPodsResolvedAdvert airPodsResolved)
+        {
             var isNew = !_devices.ContainsKey(address);
             var isConnected = IsConnected(address);
             var timestamp = Stopwatch.GetTimestamp();
@@ -929,12 +1233,13 @@ namespace UnlockServer.Services
                 SignalTimestamp = signalTime,
                 MetadataTimestamp = timestamp
             };
+            ApplyAirPodsState(discovered, airPodsResolved);
             UpdatePairing(discovered, type, paired, fromWatcher);
             var device = _devices.AddOrUpdate(address, discovered,
                 (_, previous) =>
                 {
                     var existing = previous.Copy();
-                    if (!string.IsNullOrEmpty(name))
+                    if (!string.IsNullOrEmpty(name) && (airPodsResolved == null || string.IsNullOrEmpty(existing.Name)))
                         existing.Name = name;
                     UpdatePairing(existing, type, paired, fromWatcher);
                     if (signalTime.HasValue && observedAt != existing.LastSeen &&
@@ -944,9 +1249,12 @@ namespace UnlockServer.Services
                         existing.LastSeen = observedAt;
                         existing.SignalTimestamp = signalTime;
                         existing.Type = type;
+                        ApplyAirPodsState(existing, airPodsResolved);
                     }
                     else if (existing.LastSeen == DateTime.MinValue)
+                    {
                         existing.Type = type;
+                    }
                     existing.IsConnected = isConnected;
                     existing.MetadataTimestamp = timestamp;
                     return existing;
@@ -961,6 +1269,16 @@ namespace UnlockServer.Services
             {
                 DeviceUpdated?.Invoke(this, device);
             }
+        }
+
+        private static void ApplyAirPodsState(BluetoothDeviceModel target, AirPodsResolvedAdvert resolved)
+        {
+            if (resolved?.AirPods == null) return;
+            target.IsAirPodsAdvert = true;
+            target.LidOpen = resolved.EffectiveLidOpen;
+            target.InClosedCase = resolved.EffectiveInClosedCase;
+            target.AirPodsModel = resolved.AirPods.ModelName;
+            target.ProximityHint = resolved.ProximityHint;
         }
 
         private void LoadPairedDevices(int generation, int type)
@@ -1082,6 +1400,7 @@ namespace UnlockServer.Services
             try
             {
                 watcher.Received -= AdvWatcher_Received;
+                watcher.Stopped -= AdvWatcher_Stopped;
                 if (watcher.Status == BluetoothLEAdvertisementWatcherStatus.Started) watcher.Stop();
             }
             catch { }

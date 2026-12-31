@@ -113,6 +113,8 @@ namespace UnlockServer.ViewModels
                     return "下一步：到「解锁」页填写 Windows 登录密码（不是 PIN），再点启用。";
                 if (!Settings.AutoLock && !Settings.AutoUnlock)
                     return "下一步：到「规则」页打开自动锁屏或自动解锁。";
+                if (!Settings.AutoLock && Settings.AutoUnlock && Settings.ManualLock)
+                    return "提示：已关闭自动锁屏但开启了「不干预手动锁定」，手动 Win+L 锁屏后不会自动解锁；请到「规则」页关闭「不干预手动锁定」。";
                 return "";
             }
         }
@@ -140,6 +142,7 @@ namespace UnlockServer.ViewModels
         public ICommand TestServerCommand { get; }
         public ICommand SelectTabCommand { get; }
         public ICommand RemoveDeviceCommand { get; }
+        public ICommand ConfigureDeviceRpaCommand { get; }
         public ICommand InstallLocalUnlockCommand { get; }
         public ICommand UninstallLocalUnlockCommand { get; }
         public ICommand TestUnlockCommand { get; }
@@ -182,6 +185,7 @@ namespace UnlockServer.ViewModels
                     SelectedTab = tab;
             });
             RemoveDeviceCommand = new RelayCommand(RemoveDevice);
+            ConfigureDeviceRpaCommand = new RelayCommand(ConfigureDeviceRpa);
             InstallLocalUnlockCommand = new RelayCommand(InstallLocalUnlock);
             UninstallLocalUnlockCommand = new RelayCommand(UninstallLocalUnlock);
             TestUnlockCommand = new RelayCommand(TestUnlock, _ => CanTestUnlock);
@@ -205,6 +209,20 @@ namespace UnlockServer.ViewModels
                 var enabled = Settings.AutoStart;
                 Application.Current?.Dispatcher?.BeginInvoke(new Action(() => ApplyAutoStart(enabled)));
                 return;
+            }
+            if (e.PropertyName == nameof(AppSettings.AutoLock) && !Settings.AutoLock &&
+                Settings.AutoUnlock && Settings.ManualLock)
+            {
+                _suspendAutoSave = true;
+                try { Settings.ManualLock = false; }
+                finally { _suspendAutoSave = false; }
+                ToastService.Show("已关闭自动锁屏，同步关闭「不干预手动锁定」，手动锁屏后仍可自动解锁。");
+            }
+            if (e.PropertyName == nameof(AppSettings.AutoLock) ||
+                e.PropertyName == nameof(AppSettings.AutoUnlock) ||
+                e.PropertyName == nameof(AppSettings.ManualLock))
+            {
+                RefreshSetupHint();
             }
             _autoSaveTimer.Stop();
             _autoSaveTimer.Start();
@@ -492,6 +510,23 @@ namespace UnlockServer.ViewModels
             SaveBoundDevices(false);
         }
 
+        private void ConfigureDeviceRpa(object parameter)
+        {
+            var device = parameter as BoundDevice;
+            if (device == null) return;
+            OnRequestConfigureDeviceRpa?.Invoke(this, device);
+        }
+
+        public void UpdateDeviceRpa(BoundDevice device, string irkHex, string encKeyHex, bool requireLidOpen)
+        {
+            if (device == null) return;
+            device.IrkHex = irkHex;
+            device.EncKeyHex = encKeyHex;
+            device.RequireLidOpen = requireLidOpen;
+            if (SaveBoundDevices(false))
+                ToastService.Show(device.HasIrk ? "已保存随机 MAC (IRK) 与 AirPods 设置。" : "已清除随机 MAC 密钥设置。");
+        }
+
         private bool SaveBoundDevices(bool refreshBluetooth)
         {
             Settings.Devices = BoundDevices.ToList();
@@ -513,21 +548,41 @@ namespace UnlockServer.ViewModels
 
             var existing = BoundDevices.FirstOrDefault(d =>
                 mac.Equals(d.NormalizedAddress, StringComparison.OrdinalIgnoreCase));
+            BoundDevice target;
             if (existing != null)
             {
                 existing.Name = name;
                 existing.BluetoothType = bluetoothType;
                 existing.Enabled = true;
+                target = existing;
             }
             else
             {
-                BoundDevices.Add(new BoundDevice
+                target = new BoundDevice
                 {
                     Name = name,
                     Address = mac,
                     BluetoothType = bluetoothType,
                     Enabled = true
-                });
+                };
+                BoundDevices.Add(target);
+            }
+
+            bool autoImportedKeys = false;
+            if (!target.HasIrk)
+            {
+                var imported = AirPodsKeyImporter.TryImport(mac);
+                if (imported != null && !string.IsNullOrEmpty(imported.IrkHex))
+                {
+                    target.IrkHex = imported.IrkHex;
+                    target.EncKeyHex = imported.EncKeyHex ?? "";
+                    if (!string.IsNullOrEmpty(imported.EncKeyHex) ||
+                        target.DisplayName.IndexOf("AirPods", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        target.RequireLidOpen = true;
+                    }
+                    autoImportedKeys = true;
+                }
             }
 
             var saved = SaveBoundDevices(true);
@@ -540,6 +595,8 @@ namespace UnlockServer.ViewModels
                 ToastService.Show("已添加设备。请到「解锁」页填写 Windows 密码并启用本机解锁。");
             else if (!Settings.AutoLock && !Settings.AutoUnlock)
                 ToastService.Show("已添加设备。可到「规则」页打开自动锁屏/解锁。");
+            else if (autoImportedKeys)
+                ToastService.Show("已添加设备，并自动导入随机 MAC 密钥与开盒检测。");
             else
                 ToastService.Show("已添加设备，正在监控。");
         }
@@ -777,6 +834,7 @@ namespace UnlockServer.ViewModels
         }
 
         public event EventHandler<int> OnRequestSearchDevice;
+        public event EventHandler<BoundDevice> OnRequestConfigureDeviceRpa;
         public event EventHandler OnRequestShowWindow;
         public event EventHandler OnRequestExit;
     }

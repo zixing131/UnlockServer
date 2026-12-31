@@ -18,7 +18,10 @@ namespace UnlockServer.Models
                 Name = Name, Address = Address, Rssi = Rssi, Type = Type,
                 IsPaired = IsPaired, IsConnected = IsConnected, LastSeen = LastSeen,
                 MetadataTimestamp = MetadataTimestamp, SignalTimestamp = SignalTimestamp,
-                ClassicPairing = ClassicPairing, BlePairing = BlePairing
+                ClassicPairing = ClassicPairing, BlePairing = BlePairing,
+                IsAirPodsAdvert = IsAirPodsAdvert, LidOpen = LidOpen,
+                InClosedCase = InClosedCase, AirPodsModel = AirPodsModel,
+                ProximityHint = ProximityHint
             };
         }
 
@@ -114,6 +117,11 @@ namespace UnlockServer.Models
         internal long? SignalTimestamp { get; set; }
         internal bool? ClassicPairing { get; set; }
         internal bool? BlePairing { get; set; }
+        public bool IsAirPodsAdvert { get; set; }
+        public bool? LidOpen { get; set; }
+        public bool InClosedCase { get; set; }
+        public string AirPodsModel { get; set; }
+        public string ProximityHint { get; set; }
 
         public bool HasRecentSignal(DateTime now, int timeoutSeconds)
         {

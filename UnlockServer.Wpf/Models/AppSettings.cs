@@ -155,7 +155,7 @@ namespace UnlockServer.Models
         public int LockDelay
         {
             get => _lockDelay;
-            set => SetProperty(ref _lockDelay, value);
+            set => SetProperty(ref _lockDelay, value < 0 ? 0 : value);
         }
 
         /// <summary>
@@ -164,7 +164,7 @@ namespace UnlockServer.Models
         public int UnlockDelay
         {
             get => _unlockDelay;
-            set => SetProperty(ref _unlockDelay, value);
+            set => SetProperty(ref _unlockDelay, value < 0 ? 0 : value);
         }
 
         /// <summary>
@@ -197,7 +197,7 @@ namespace UnlockServer.Models
         public int HysteresisDb
         {
             get => _hysteresisDb;
-            set => SetProperty(ref _hysteresisDb, value);
+            set => SetProperty(ref _hysteresisDb, value < 0 ? 0 : value);
         }
 
         /// <summary>

@@ -239,6 +239,10 @@
                                                     <TextBlock Text="{Binding TypeLabel}" FontSize="10" Foreground="{StaticResource TextDisabledBrush}"/>
                                                     <TextBlock Text="  ·  " FontSize="10" Foreground="{StaticResource TextDisabledBrush}"/>
                                                     <TextBlock Text="{Binding Address}" FontSize="10" Foreground="{StaticResource TextDisabledBrush}"/>
+                                                    <Border Background="#263B82F6" CornerRadius="4" Padding="5,1" Margin="6,0,0,0"
+                                                            Visibility="{Binding HasRpaTag, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <TextBlock Text="{Binding RpaTag}" FontSize="9" Foreground="{StaticResource PrimaryBrush}"/>
+                                                    </Border>
                                                 </StackPanel>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="8,0">
@@ -256,9 +260,15 @@
                                                 </TextBlock>
                                                 <CheckBox Content="启用" IsChecked="{Binding Enabled}" Style="{StaticResource ToggleSwitchStyle}" FontSize="11" Margin="0,6,0,0"/>
                                             </StackPanel>
-                                            <Button Grid.Column="3" Content="移除" Style="{StaticResource GhostButtonStyle}"
-                                                    Command="{Binding DataContext.RemoveDeviceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                    CommandParameter="{Binding}" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Content="RPA" Style="{StaticResource GhostButtonStyle}"
+                                                        ToolTip="配置 AirPods 开盒检测与随机 MAC (IRK)"
+                                                        Command="{Binding DataContext.ConfigureDeviceRpaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}" Margin="0,0,2,0"/>
+                                                <Button Content="移除" Style="{StaticResource GhostButtonStyle}"
+                                                        Command="{Binding DataContext.RemoveDeviceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}"/>
+                                            </StackPanel>
                                         </Grid>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
@@ -381,8 +391,10 @@
                             <CheckBox Content="离开后自动锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoLock}" FontSize="12" Margin="0,0,12,8"/>
                             <CheckBox Content="靠近后自动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoUnlock}" FontSize="12" Margin="0,0,0,8"/>
                             <CheckBox Content="开机后自动运行" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoStart}" FontSize="12" Margin="0,0,12,8"/>
-                            <CheckBox Content="不干预手动锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualLock}" FontSize="12" Margin="0,0,0,8"/>
-                            <CheckBox Content="不干预手动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualUnlock}" FontSize="12" Margin="0,0,12,8"/>
+                            <CheckBox Content="不干预手动锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualLock}" FontSize="12" Margin="0,0,0,8"
+                                      ToolTip="手动按 Win+L 或系统锁屏后不自动解锁；关闭「离开后自动锁屏」时建议关闭此项"/>
+                            <CheckBox Content="不干预手动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualUnlock}" FontSize="12" Margin="0,0,12,8"
+                                      ToolTip="手动输入密码或 PIN 解锁后，设备离开时不自动锁屏"/>
                             <CheckBox Content="空闲时才锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockOnlyWhenIdle}" FontSize="12" Margin="0,0,0,8"/>
                             <CheckBox Content="有信号时仍锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockWhenSeen}" FontSize="12" Margin="0,0,12,0"
                                       ToolTip="开启「不干预手动解锁」后，只要蓝牙曾经在旁边，信号断开仍会自动锁屏"/>
