@@ -31,6 +31,8 @@ class Program
         Application.Current.Dispatcher.HasAccess = true;
         BluetoothService.Shared.Devices.Clear();
         BluetoothService.Shared.Stall = false;
+        BluetoothService.Shared.ClassicProbeReachable = false;
+        BluetoothService.Shared.PhoneLinkConnected = false;
         BluetoothService.Shared.Users = 0;
         BluetoothService.Shared.BluetoothType = 2;
         WanClient.Locks = WanClient.Unlocks = 0;
@@ -376,7 +378,9 @@ class Program
         {
             var manager = Manager(); BluetoothService.Shared.Stall = true; Tick(manager);
             Assert(Get(manager, "_pending").ToString() == "None", "must hold during bounded recovery");
-            BluetoothService.Shared.Stall = false; Tick(manager); Application.Current.Dispatcher.Drain();
+            BluetoothService.Shared.Stall = false;
+        BluetoothService.Shared.ClassicProbeReachable = false;
+        BluetoothService.Shared.PhoneLinkConnected = false; Tick(manager); Application.Current.Dispatcher.Drain();
             ToastService.Last.Timeout(); Tick(manager);
             Assert(WanClient.Locks == 1, "silence must not suppress lock forever");
         });
@@ -813,6 +817,47 @@ class Program
             Tick(manager);
             FinishUnlock(manager);
             Assert(LocalUnlock.Requests == 1, "opening AirPods lid did not unlock");
+        });
+        Test("Classic SDP probe and Phone Link BLE options detect paired phones and respect toggles", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            manager.isautounlock = true;
+            manager.unlockDelay = 0;
+            manager.actionWarnSeconds = 0;
+            manager.enableClassicProbe = true;
+            manager.usePhoneLinkBle = false;
+            manager.sessionSwitchClass.IsLocked = true;
+            LocalUnlock.Available = true;
+
+            manager.SetBoundDevices(new[]
+            {
+                new BoundDevice { Name = "iPhone 17 Pro", Address = Address, BluetoothType = 1, Enabled = true }
+            });
+            string lastStatus = null;
+            manager.UpdateDevicePresence = (_, _, _, s) => lastStatus = s;
+
+            BluetoothService.Shared.ClassicProbeReachable = true;
+            Tick(manager);
+            FinishUnlock(manager);
+            Assert(LocalUnlock.Requests == 1 && lastStatus == "在附近 · 主动探测",
+                "Classic SDP probe did not authorize unlock for paired Classic phone");
+
+            // Turning off Classic probe and enabling Phone Link BLE enables dual scan and uses Phone Link connection
+            BluetoothService.Shared.ClassicProbeReachable = false;
+            BluetoothService.Shared.PhoneLinkConnected = true;
+            manager.enableClassicProbe = false;
+            manager.usePhoneLinkBle = true;
+            manager.SetBoundDevices(new[]
+            {
+                new BoundDevice { Name = "iPhone 17 Pro", Address = Address, BluetoothType = 1, Enabled = true }
+            });
+            Assert(manager.bletype == 0, "Phone Link BLE option did not enable dual scan for Classic phone");
+            now += 15 * Stopwatch.Frequency;
+            Tick(manager);
+            FinishUnlock(manager);
+            Assert(LocalUnlock.Requests == 2 && lastStatus == "已连接 · 手机连接",
+                "Phone Link BLE connection did not authorize unlock");
         });
         Console.WriteLine("All regression scenarios passed (OS/Bluetooth side effects simulated).");
     }

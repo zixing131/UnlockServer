@@ -51,6 +51,10 @@ namespace UnlockServer.Services
         private readonly ConcurrentDictionary<string, BluetoothDeviceModel> _devices;
         // Replace the whole set when bindings change so scans never see a half-updated list.
         private volatile HashSet<string> _pinned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private volatile HashSet<string> _pinnedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private volatile HashSet<string> _classicProbeTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private volatile bool _enableClassicProbe = true;
+        private volatile bool _usePhoneLinkBle;
         private readonly ConcurrentDictionary<string, BluetoothLEDevice> _heldLe =
             new ConcurrentDictionary<string, BluetoothLEDevice>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, BluetoothDevice> _heldClassic =
@@ -63,6 +67,15 @@ namespace UnlockServer.Services
             new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, bool> _hciLeState =
             new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, long> _classicProbeSeen =
+            new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, int> _classicProbeMisses =
+            new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, long> _lastClassicProbeAttempt =
+            new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, long> _classicProbeAclUntil =
+            new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private int _classicProbeLoopRunning;
         private readonly BluetoothRpaResolver _rpaResolver = new BluetoothRpaResolver();
         private BluetoothLinkMonitor _linkMonitor;
         private bool _powerSubscribed;
@@ -90,6 +103,11 @@ namespace UnlockServer.Services
         private const int StallHoldSeconds = 12;
         private const int RecoveryIntervalSeconds = 30;
         private const int ScanSilenceThresholdSeconds = 20;
+        private const int ClassicProbeIntervalSeconds = 8;
+        private const int ClassicProbeRetrySeconds = 3;
+        private const int ClassicProbeTimeoutMs = 6500;
+        private const int ClassicProbeGraceSeconds = 28;
+        private const int ClassicProbeMissThreshold = 2;
 
         public bool IsScanning { get; private set; }
 
@@ -177,17 +195,103 @@ namespace UnlockServer.Services
         public void ConfigureDeviceKeys(IEnumerable<BoundDevice> devices)
         {
             var bindings = new List<Tuple<string, string, string>>();
+            var probeTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (devices != null)
             {
                 foreach (var d in devices)
                 {
-                    if (d == null || !d.Enabled || string.IsNullOrWhiteSpace(d.IrkHex)) continue;
+                    if (d == null || !d.Enabled) continue;
                     var normalized = BluetoothDiscover.NormalizeAddress(d.Address);
                     if (string.IsNullOrEmpty(normalized)) continue;
-                    bindings.Add(Tuple.Create(normalized, d.IrkHex, d.EncKeyHex));
+                    if (!string.IsNullOrWhiteSpace(d.Name))
+                        names.Add(d.Name.Trim());
+                    if (d.BluetoothType == 1 && !(d.RequireLidOpen && d.HasIrk))
+                        probeTargets.Add(normalized);
+                    if (!string.IsNullOrWhiteSpace(d.IrkHex))
+                        bindings.Add(Tuple.Create(normalized, d.IrkHex, d.EncKeyHex));
+                }
+            }
+            lock (_scanLock)
+            {
+                _pinnedNames = names;
+                _classicProbeTargets = probeTargets;
+                foreach (var key in _classicProbeSeen.Keys.ToArray())
+                {
+                    if (!probeTargets.Contains(key))
+                        _classicProbeSeen.TryRemove(key, out _);
+                }
+                foreach (var key in _classicProbeMisses.Keys.ToArray())
+                {
+                    if (!probeTargets.Contains(key))
+                        _classicProbeMisses.TryRemove(key, out _);
                 }
             }
             _rpaResolver.Configure(bindings);
+        }
+
+        public void ConfigurePresenceOptions(bool enableClassicProbe, bool usePhoneLinkBle)
+        {
+            bool needsAttach = false;
+            lock (_scanLock)
+            {
+                var phoneLinkChanged = _usePhoneLinkBle != usePhoneLinkBle;
+                _enableClassicProbe = enableClassicProbe;
+                _usePhoneLinkBle = usePhoneLinkBle;
+                if (!enableClassicProbe)
+                {
+                    _classicProbeSeen.Clear();
+                    _classicProbeMisses.Clear();
+                }
+                if (phoneLinkChanged && IsScanning)
+                {
+                    ReleaseUnpinnedHolds();
+                    if (usePhoneLinkBle)
+                        needsAttach = true;
+                }
+            }
+            if (needsAttach)
+            {
+                lock (_scanLock)
+                    AttachPinnedDevices();
+            }
+        }
+
+        public bool IsClassicProbeReachable(string address, int timeoutSeconds)
+        {
+            if (!IsScanning || !_enableClassicProbe) return false;
+            var n = BluetoothDiscover.NormalizeAddress(address);
+            if (string.IsNullOrEmpty(n)) return false;
+            if (!_classicProbeSeen.TryGetValue(n, out var seenAt)) return false;
+            var ttl = Math.Max(timeoutSeconds, ClassicProbeGraceSeconds);
+            return ElapsedSeconds(seenAt) <= ttl;
+        }
+
+        public bool IsTransientProbeConnection(string address)
+        {
+            var n = BluetoothDiscover.NormalizeAddress(address);
+            if (string.IsNullOrEmpty(n)) return false;
+            return _classicProbeAclUntil.TryGetValue(n, out var until) && Stopwatch.GetTimestamp() <= until;
+        }
+
+        public bool IsScanWarmingUp => !IsScanning || ElapsedSeconds(_startedAt) < 10;
+
+        public bool IsPhoneLinkConnected(string deviceName)
+        {
+            if (!IsScanning || !_usePhoneLinkBle || string.IsNullOrWhiteSpace(deviceName))
+                return false;
+            var target = deviceName.Trim();
+            foreach (var d in _devices.Values)
+            {
+                if (d == null || d.Type != "BLE" || !d.IsPaired) continue;
+                if (string.IsNullOrWhiteSpace(d.Name)) continue;
+                if (string.Equals(d.Name.Trim(), target, StringComparison.OrdinalIgnoreCase) &&
+                    IsConnected(d.Address))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public bool IsAddressConnected(string address)
@@ -377,6 +481,10 @@ namespace UnlockServer.Services
                 _linkMonitor = null;
                 StopWatchers();
                 ClearHciStates();
+                _classicProbeSeen.Clear();
+                _classicProbeMisses.Clear();
+                _lastClassicProbeAttempt.Clear();
+                _classicProbeAclUntil.Clear();
                 ReleaseHeldDevices();
                 LogHelper.WriteLine("蓝牙扫描已停止");
             }
@@ -962,6 +1070,7 @@ namespace UnlockServer.Services
                 if (!IsScanning || _isDisposed) return;
                 SyncKernelClassicConnections();
                 PollHeldConnections();
+                TriggerClassicSdpProbes();
                 bool enumerationStopped =
                     (EffectiveBluetoothType != 2 && WatcherStopped(_classicWatcher)) ||
                     (EffectiveBluetoothType != 1 && WatcherStopped(_leWatcher));
@@ -995,6 +1104,144 @@ namespace UnlockServer.Services
         {
             foreach (var address in _heldLe.Keys.Concat(_heldClassic.Keys))
                 RefreshConnectionState(address);
+        }
+
+        private void TriggerClassicSdpProbes()
+        {
+            if (!_enableClassicProbe || !IsScanning || _isDisposed) return;
+            var now = Stopwatch.GetTimestamp();
+            var generation = _scanGeneration;
+            var due = new List<Tuple<string, BluetoothDevice>>();
+
+            foreach (var address in _classicProbeTargets)
+            {
+                // 真实长连接（非本次 SDP 临时拉起的 ACL）无需再做主动探测；注意不要清除已有的 _classicProbeSeen，
+                // 否则 SDP 临时 ACL 1~3 秒后断开时会把刚命中的在场状态误清成离线。
+                if (IsConnected(address))
+                {
+                    if (!IsTransientProbeConnection(address))
+                        _classicProbeMisses[address] = 0;
+                    continue;
+                }
+
+                // 已有新鲜 BLE/RPA 信号时无需主动探测
+                if (_devices.TryGetValue(address, out var cached) &&
+                    cached.HasRecentSignal(DateTime.Now, BluetoothDeviceModel.MinimumPresenceTimeoutSeconds))
+                    continue;
+
+                var hasSingleMiss = _classicProbeMisses.TryGetValue(address, out var misses) && misses > 0 &&
+                    _classicProbeSeen.ContainsKey(address);
+                var interval = hasSingleMiss ? ClassicProbeRetrySeconds : ClassicProbeIntervalSeconds;
+                if (_lastClassicProbeAttempt.TryGetValue(address, out var lastAttempt) &&
+                    ElapsedSeconds(lastAttempt) < interval)
+                    continue;
+
+                if (!_heldClassic.TryGetValue(address, out var classicDevice) || classicDevice == null)
+                    continue;
+
+                due.Add(Tuple.Create(address, classicDevice));
+            }
+
+            if (due.Count == 0) return;
+            // 经典蓝牙适配器同一时刻只能寻呼一台设备，必须串行探测，避免多台手机同时查询互相超时抖动。
+            if (Interlocked.CompareExchange(ref _classicProbeLoopRunning, 1, 0) != 0)
+                return;
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    for (int i = 0; i < due.Count; i++)
+                    {
+                        if (!IsScanning || _isDisposed || generation != _scanGeneration || !_enableClassicProbe)
+                            break;
+
+                        var target = due[i].Item1;
+                        var dev = due[i].Item2;
+                        if (IsConnected(target) && !IsTransientProbeConnection(target)) continue;
+
+                        _lastClassicProbeAttempt[target] = Stopwatch.GetTimestamp();
+                        // SDP 探测期间 Windows 会短暂拉起 ACL 并在 1~4 秒后断开，标记窗口避免 UI 闪烁「已连接」
+                        _classicProbeAclUntil[target] = Stopwatch.GetTimestamp() + 12 * Stopwatch.Frequency;
+                        var reachable = await ProbeClassicSdpAsync(dev).ConfigureAwait(false);
+                        _classicProbeAclUntil[target] = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+                        RecordClassicProbeResult(target, reachable, generation);
+
+                        if (i + 1 < due.Count)
+                            await Task.Delay(300).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.WriteLine($"经典蓝牙主动探测异常: {ex.Message}");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _classicProbeLoopRunning, 0);
+                }
+            });
+        }
+
+        internal void RecordClassicProbeResult(string target, bool reachable, int generation)
+        {
+            lock (_scanLock)
+            {
+                if (!IsScanning || generation != _scanGeneration || !_enableClassicProbe ||
+                    !_classicProbeTargets.Contains(target))
+                    return;
+
+                var wasReachable = _classicProbeSeen.ContainsKey(target);
+                if (reachable)
+                {
+                    _classicProbeMisses[target] = 0;
+                    _classicProbeSeen[target] = Stopwatch.GetTimestamp();
+                    NoteLinkActivity();
+                    if (!wasReachable)
+                        LogHelper.WriteLine($"经典蓝牙主动探测命中: {target} 在范围内");
+                }
+                else
+                {
+                    var misses = _classicProbeMisses.AddOrUpdate(target, 1, (_, count) => count + 1);
+                    NoteLinkActivity();
+                    // 单次寻呼超时/休眠未应答先保留在场并快速重试，连续失败达到阈值才判定离开
+                    if (misses >= ClassicProbeMissThreshold)
+                    {
+                        _classicProbeSeen.TryRemove(target, out _);
+                        if (wasReachable)
+                            LogHelper.WriteLine($"经典蓝牙主动探测连续 {misses} 次无响应: {target} 已离开");
+                    }
+                }
+            }
+        }
+
+        private static async Task<bool> ProbeClassicSdpAsync(BluetoothDevice device)
+        {
+            try
+            {
+                var query = device.GetRfcommServicesAsync(BluetoothCacheMode.Uncached).AsTask();
+                var finished = await Task.WhenAny(query, Task.Delay(ClassicProbeTimeoutMs)).ConfigureAwait(false);
+                if (finished != query) return false;
+                var result = await query.ConfigureAwait(false);
+                if (result == null) return false;
+                var ok = result.Error == BluetoothError.Success && result.Services != null && result.Services.Count > 0;
+                if (result.Services != null)
+                {
+                    foreach (var svc in result.Services)
+                    {
+                        try { svc.Dispose(); } catch { }
+                    }
+                }
+                return ok;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool IsPhoneLinkWatchTarget(string name)
+        {
+            return _usePhoneLinkBle && !string.IsNullOrWhiteSpace(name) && _pinnedNames.Contains(name.Trim());
         }
 
         private void AttachPinnedDevices()
@@ -1048,13 +1295,16 @@ namespace UnlockServer.Services
             {
                 if (generation != _scanGeneration) return;
                 var address = GetAddressFromDeviceInfo(info);
-                if (!IsPinned(address) || _heldLe.ContainsKey(address)) continue;
+                var wantHold = IsPinned(address) || IsPhoneLinkWatchTarget(info.Name);
+                if (!wantHold || _heldLe.ContainsKey(address)) continue;
 
                 var dev = await BluetoothLEDevice.FromIdAsync(info.Id).AsTask().ConfigureAwait(false);
                 if (dev == null) continue;
                 lock (_scanLock)
                 {
-                    if (!IsScanning || generation != _scanGeneration || !IsPinned(address) || !_heldLe.TryAdd(address, dev))
+                    if (!IsScanning || generation != _scanGeneration ||
+                        !(IsPinned(address) || IsPhoneLinkWatchTarget(info.Name)) ||
+                        !_heldLe.TryAdd(address, dev))
                     {
                         dev.Dispose();
                         continue;
@@ -1159,7 +1409,10 @@ namespace UnlockServer.Services
         {
             foreach (var key in _heldLe.Keys.ToArray())
             {
-                if (!IsPinned(key))
+                var keepForPhoneLink = _usePhoneLinkBle &&
+                    _devices.TryGetValue(key, out var d) &&
+                    IsPhoneLinkWatchTarget(d.Name);
+                if (!IsPinned(key) && !keepForPhoneLink)
                     ReleaseHeldLe(key);
             }
             foreach (var key in _heldClassic.Keys.ToArray())

@@ -79,6 +79,8 @@ namespace UnlockServer.Services
             settings.PresenceTimeout = OperateIniFile.ReadIniInt("setting", "presencetimeout", 8);
             settings.RequireAllDevices = OperateIniFile.ReadIniInt("setting", "requireall", 0) == 1;
             settings.UseLocalUnlock = OperateIniFile.ReadIniInt("setting", "localunlock", 1) == 1;
+            settings.EnableClassicProbe = OperateIniFile.ReadIniInt("setting", "classicprobe", 1) == 1;
+            settings.UsePhoneLinkBle = OperateIniFile.ReadIniInt("setting", "phonelink", 0) == 1;
 
             settings.Devices = LoadBindings(devicesPath, settings.DeviceAddress, settings.BluetoothType);
         }
@@ -145,7 +147,9 @@ namespace UnlockServer.Services
                 WriteNumber("hysteresis", settings.HysteresisDb) &&
                 WriteNumber("presencetimeout", settings.PresenceTimeout) &&
                 WriteNumber("requireall", settings.RequireAllDevices ? 1 : 0) &&
-                WriteNumber("localunlock", settings.UseLocalUnlock ? 1 : 0);
+                WriteNumber("localunlock", settings.UseLocalUnlock ? 1 : 0) &&
+                WriteNumber("classicprobe", settings.EnableClassicProbe ? 1 : 0) &&
+                WriteNumber("phonelink", settings.UsePhoneLinkBle ? 1 : 0);
         }
 
         /// <summary>

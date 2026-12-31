@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:converters="clr-namespace:UnlockServer.Converters"
         Title="{Binding WindowTitle}"
-        Height="700" Width="540"
-        MinHeight="700" MinWidth="540"
+        Height="650" Width="496"
+        MinHeight="650" MinWidth="496"
         WindowStartupLocation="CenterScreen"
         Background="Transparent"
         AllowsTransparency="True"
@@ -261,8 +261,8 @@
                                                     </Ellipse.Style>
                                                 </Ellipse>
                                             </Border>
-                                            <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{Binding DisplayName}" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="13"/>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding DisplayName}" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="13" TextTrimming="CharacterEllipsis"/>
                                                 <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
                                                     <TextBlock Text="{Binding TypeLabel}" FontSize="10" Foreground="{StaticResource TextDisabledBrush}"/>
                                                     <TextBlock Text="  ·  " FontSize="10" Foreground="{StaticResource TextDisabledBrush}"/>
@@ -273,8 +273,8 @@
                                                     </Border>
                                                 </StackPanel>
                                             </StackPanel>
-                                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="8,0">
-                                                <TextBlock Text="{Binding StatusText}" FontSize="11" HorizontalAlignment="Right">
+                                            <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="4,0,8,0">
+                                                <TextBlock Text="{Binding StatusText}" FontSize="11" HorizontalAlignment="Right" TextAlignment="Right">
                                                     <TextBlock.Style>
                                                         <Style TargetType="TextBlock">
                                                             <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}"/>
@@ -286,16 +286,17 @@
                                                         </Style>
                                                     </TextBlock.Style>
                                                 </TextBlock>
-                                                <CheckBox Content="启用" IsChecked="{Binding Enabled}" Style="{StaticResource ToggleSwitchStyle}" FontSize="11" Margin="0,6,0,0"/>
+                                                <CheckBox Content="启用" IsChecked="{Binding Enabled}" Style="{StaticResource ToggleSwitchStyle}"
+                                                          FontSize="11" Margin="0,6,0,0" HorizontalAlignment="Right"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <Button Content="RPA" Style="{StaticResource SubtleButtonStyle}"
                                                         ToolTip="配置 AirPods 开盒检测与随机 MAC (IRK)"
                                                         Command="{Binding DataContext.ConfigureDeviceRpaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                        CommandParameter="{Binding}" Margin="0,0,2,0"/>
+                                                        CommandParameter="{Binding}" Width="34" Padding="4,4" Margin="0,0,2,0"/>
                                                 <Button Content="移除" Style="{StaticResource GhostButtonStyle}"
                                                         Command="{Binding DataContext.RemoveDeviceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                        CommandParameter="{Binding}"/>
+                                                        CommandParameter="{Binding}" Width="36" Padding="4,4"/>
                                             </StackPanel>
                                         </Grid>
                                     </DataTemplate>
@@ -405,8 +406,56 @@
                             <TextBox Text="{Binding Settings.ServerIp, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}"/>
                             <TextBox Grid.Column="2" Text="{Binding Settings.ServerPort, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}"/>
                         </Grid>
-                        <Button Grid.Row="9" Content="测试远程服务" Style="{StaticResource SecondaryButtonStyle}"
-                                Command="{Binding TestServerCommand}" Padding="10,7" Margin="0,8,0,0" HorizontalAlignment="Left"/>
+                        <Button Grid.Row="9" Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding TestServerCommand}" Padding="12,7" Margin="0,8,0,0" HorizontalAlignment="Left">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Grid Width="14" Height="14" Margin="0,0,7,0"
+                                      Visibility="{Binding IsTestingServer, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    <Ellipse Stroke="{StaticResource BorderBrush}" StrokeThickness="2"/>
+                                    <Path Data="M7,1 A6,6 0 0,1 13,7"
+                                          Stroke="{StaticResource PrimaryLightBrush}"
+                                          StrokeThickness="2"
+                                          StrokeStartLineCap="Round"
+                                          StrokeEndLineCap="Round"
+                                          RenderTransformOrigin="0.5,0.5">
+                                        <Path.RenderTransform>
+                                            <RotateTransform x:Name="ServerTestSpinnerRotate" Angle="0"/>
+                                        </Path.RenderTransform>
+                                        <Path.Style>
+                                            <Style TargetType="Path">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsTestingServer}" Value="True">
+                                                        <DataTrigger.EnterActions>
+                                                            <BeginStoryboard x:Name="ServerTestSpinnerStoryboard">
+                                                                <Storyboard RepeatBehavior="Forever">
+                                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
+                                                                                     From="0" To="360" Duration="0:0:0.85"/>
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </DataTrigger.EnterActions>
+                                                        <DataTrigger.ExitActions>
+                                                            <StopStoryboard BeginStoryboardName="ServerTestSpinnerStoryboard"/>
+                                                        </DataTrigger.ExitActions>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Path.Style>
+                                    </Path>
+                                </Grid>
+                                <TextBlock VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="测试远程服务"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsTestingServer}" Value="True">
+                                                    <Setter Property="Text" Value="正在测试连接..."/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Button>
                     </Grid>
                 </Border>
 
@@ -427,7 +476,7 @@
                             </Grid.RowDefinitions>
 
                             <TextBlock Text="自动化开关" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextDisabledBrush}" Margin="2,0,0,8"/>
-                            <UniformGrid Grid.Row="1" Columns="2" Rows="4">
+                            <UniformGrid Grid.Row="1" Columns="2" Rows="5">
                                 <CheckBox Content="离开后自动锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoLock}" FontSize="12" Margin="0,0,12,10"/>
                                 <CheckBox Content="靠近后自动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoUnlock}" FontSize="12" Margin="0,0,0,10"/>
                                 <CheckBox Content="开机后自动运行" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoStart}" FontSize="12" Margin="0,0,12,10"/>
@@ -436,8 +485,16 @@
                                 <CheckBox Content="不干预手动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualUnlock}" FontSize="12" Margin="0,0,12,10"
                                           ToolTip="手动输入密码或 PIN 解锁后，设备离开时不自动锁屏"/>
                                 <CheckBox Content="空闲时才锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockOnlyWhenIdle}" FontSize="12" Margin="0,0,0,10"/>
-                                <CheckBox Content="有信号时仍锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockWhenSeen}" FontSize="12" Margin="0,0,12,0"
+                                <CheckBox Content="有信号时仍锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockWhenSeen}" FontSize="12" Margin="0,0,12,10"
                                           ToolTip="开启「不干预手动解锁」后，只要蓝牙曾经在旁边，信号断开仍会自动锁屏"/>
+                                <CheckBox Content="经典设备主动探测" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.EnableClassicProbe}" FontSize="12" Margin="0,0,0,10"
+                                          ToolTip="定时低频发送 SDP 在场查询（类似 Windows 动态锁），让已配对但未连接的 iPhone / 安卓手机可被检测"/>
+                                <CheckBox Content="配合手机连接 (BLE)" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.UsePhoneLinkBle}" FontSize="12" Margin="0,0,12,0"
+                                          ToolTip="识别 Windows「手机连接 (Phone Link)」与 iPhone / 安卓保持的 BLE 长连接，更省电且无需主动探测"/>
+                                <Button Content="打开 Windows 手机连接" Style="{StaticResource SubtleButtonStyle}"
+                                        Command="{Binding OpenPhoneLinkCommand}"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center"
+                                        ToolTip="启动系统自带的「手机连接」配对 iPhone 或安卓手机"/>
                             </UniformGrid>
 
                             <TextBlock Grid.Row="3" Text="延迟与信号参数" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextDisabledBrush}" Margin="2,0,0,8"/>
@@ -496,10 +553,10 @@
                                     <Grid>
                                         <TextBlock Text="滞后 / 丢失" Style="{StaticResource SettingLabelStyle}"/>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <TextBox Text="{Binding Settings.HysteresisDb, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="36"/>
-                                            <TextBlock Text="dB" Style="{StaticResource SettingUnitStyle}" Margin="4,0,8,0"/>
-                                            <TextBox Text="{Binding Settings.PresenceTimeout, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="36"/>
-                                            <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
+                                            <TextBox Text="{Binding Settings.HysteresisDb, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="34"/>
+                                            <TextBlock Text="dB" Style="{StaticResource SettingUnitStyle}" Margin="4,0,6,0" MinWidth="16"/>
+                                            <TextBox Text="{Binding Settings.PresenceTimeout, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="34"/>
+                                            <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}" Margin="4,0,0,0" MinWidth="14"/>
                                         </StackPanel>
                                     </Grid>
                                 </Border>

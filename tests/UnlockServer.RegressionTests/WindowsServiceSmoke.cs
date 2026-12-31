@@ -793,6 +793,31 @@ class WindowsServiceSmoke
                 BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { record });
             Check(parsed.Contains(airPodsMac), "AirPodsKeyImporter parses wair-pods keys.bin records accurately");
 
+            // Phone Link BLE matches a paired connected BLE device with the same friendly name
+            const string phoneLinkBleAddr = "AA:BB:CC:DD:EE:22";
+            service.ConfigurePresenceOptions(enableClassicProbe: true, usePhoneLinkBle: true);
+            Call(service, "Upsert", phoneLinkBleAddr, "iPhone17pro", (short)-100, "BLE", true, DateTime.MinValue, false, null);
+            Call(service, "SetWatcherConnection", phoneLinkBleAddr, "BLE", true);
+            Check(service.IsPhoneLinkConnected("iPhone17pro"),
+                "Phone Link BLE option detects connected paired BLE phone by name");
+            service.ConfigurePresenceOptions(enableClassicProbe: true, usePhoneLinkBle: false);
+            Check(!service.IsPhoneLinkConnected("iPhone17pro"),
+                "disabling Phone Link BLE option stops matching companion BLE device");
+
+            // Classic SDP probe tolerates a single transient miss and only marks away after 2 consecutive misses
+            const string classicPhoneMac = "AA:BB:CC:DD:EE:33";
+            service.ConfigureDeviceKeys(new[]
+            {
+                new BoundDevice { Name = "Classic Phone", Address = classicPhoneMac, BluetoothType = 1, Enabled = true }
+            });
+            var probeGen = (int)Get(service, "_scanGeneration");
+            Call(service, "RecordClassicProbeResult", classicPhoneMac, true, probeGen);
+            Check(service.IsClassicProbeReachable(classicPhoneMac, 8), "Classic SDP hit marks device reachable");
+            Call(service, "RecordClassicProbeResult", classicPhoneMac, false, probeGen);
+            Check(service.IsClassicProbeReachable(classicPhoneMac, 8), "single Classic SDP miss does not flap device away");
+            Call(service, "RecordClassicProbeResult", classicPhoneMac, false, probeGen);
+            Check(!service.IsClassicProbeReachable(classicPhoneMac, 8), "two consecutive Classic SDP misses mark device away");
+
             var generation = (int)Get(service, "_scanGeneration");
             Set(service, "_pinnedAttachGeneration", generation);
             service.PinAddress(Address);

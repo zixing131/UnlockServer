@@ -19,6 +19,7 @@ namespace UnlockServer.Views
     {
         private readonly MainViewModel _viewModel;
         private NotifyIcon _notifyIcon;
+        private TrayMenuWindow _trayMenu;
         private bool _isExiting;
         private bool _readyToClose;
         private bool _trayTipShown;
@@ -64,41 +65,50 @@ namespace UnlockServer.Views
             {
                 Icon = System.Drawing.Icon.ExtractAssociatedIcon(
                     System.Reflection.Assembly.GetExecutingAssembly().Location),
-                Text = "蓝牙解锁工具",
+                Text = "蓝牙解锁 " + _viewModel.AppVersion,
                 Visible = true
             };
 
-            // 双击托盘图标显示窗口
             _notifyIcon.DoubleClick += (s, e) => ShowMainWindow();
+            _notifyIcon.MouseUp += NotifyIcon_MouseUp;
+        }
 
-            // 右键菜单
-            var contextMenu = new ContextMenuStrip();
-            
-            var showItem = new ToolStripMenuItem("显示主窗口");
-            showItem.Click += (s, e) => ShowMainWindow();
-            contextMenu.Items.Add(showItem);
+        private void NotifyIcon_MouseUp(object sender, System.Windows.Forms.MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Right) return;
+            Dispatcher.BeginInvoke(new Action(ShowTrayMenu));
+        }
 
-            var lockItem = new ToolStripMenuItem("立即锁屏");
-            lockItem.Click += (s, e) => _viewModel.LockScreenCommand.Execute(null);
-            contextMenu.Items.Add(lockItem);
-
-            contextMenu.Items.Add(new ToolStripSeparator());
-
-            var hideItem = new ToolStripMenuItem("隐藏到托盘");
-            hideItem.Click += (s, e) => Hide();
-            contextMenu.Items.Add(hideItem);
-
-            var exitItem = new ToolStripMenuItem("退出");
-            exitItem.Click += (s, e) =>
-            {
-                if (MessageDialog.ShowConfirm("是否退出程序？"))
+        private void ShowTrayMenu()
+        {
+            if (_isExiting) return;
+            CloseTrayMenu();
+            _trayMenu = new TrayMenuWindow(
+                _viewModel.IsMonitoring,
+                _viewModel.Settings.AutoStart,
+                onOpen: ShowMainWindow,
+                onToggleMonitoring: () => _viewModel.ToggleMonitoringCommand.Execute(null),
+                onToggleAutoStart: () => _viewModel.Settings.AutoStart = !_viewModel.Settings.AutoStart,
+                onLock: () => _viewModel.LockScreenCommand.Execute(null),
+                onExit: () =>
                 {
-                    ExitApplication();
-                }
+                    if (MessageDialog.ShowConfirm("是否退出程序？"))
+                        ExitApplication();
+                });
+            _trayMenu.Closed += (s, e) =>
+            {
+                if (ReferenceEquals(_trayMenu, s))
+                    _trayMenu = null;
             };
-            contextMenu.Items.Add(exitItem);
+            _trayMenu.ShowAtCursor();
+        }
 
-            _notifyIcon.ContextMenuStrip = contextMenu;
+        private void CloseTrayMenu()
+        {
+            var menu = _trayMenu;
+            _trayMenu = null;
+            if (menu == null) return;
+            try { menu.Close(); } catch { }
         }
 
         private void HideToTray()
@@ -112,6 +122,7 @@ namespace UnlockServer.Views
         private void ShowMainWindow()
         {
             if (_isExiting) return;
+            CloseTrayMenu();
             Show();
             WindowState = WindowState.Normal;
             Activate();
@@ -130,6 +141,7 @@ namespace UnlockServer.Views
         {
             if (_isExiting) return;
             _isExiting = true;
+            CloseTrayMenu();
             IsEnabled = false;
             _notifyIcon.Visible = false;
             try

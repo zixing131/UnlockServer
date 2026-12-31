@@ -24,6 +24,7 @@ namespace UnlockServer.ViewModels
         private bool _isDeviceInRange;
         private bool _isConnected;
         private bool _isMonitoring;
+        private bool _isTestingServer;
         private int _selectedTab;
         private string _localUnlockStatus = "尚未安装本机解锁组件";
         private readonly DispatcherTimer _autoSaveTimer;
@@ -77,6 +78,18 @@ namespace UnlockServer.ViewModels
         {
             get => _isMonitoring;
             set => SetProperty(ref _isMonitoring, value);
+        }
+
+        public bool IsTestingServer
+        {
+            get => _isTestingServer;
+            set
+            {
+                if (SetProperty(ref _isTestingServer, value))
+                {
+                    (TestServerCommand as RelayCommand)?.RaiseCanExecuteChanged();
+                }
+            }
         }
 
         public int SelectedTab
@@ -153,6 +166,7 @@ namespace UnlockServer.ViewModels
         public ICommand InstallLocalUnlockCommand { get; }
         public ICommand UninstallLocalUnlockCommand { get; }
         public ICommand TestUnlockCommand { get; }
+        public ICommand OpenPhoneLinkCommand { get; }
 
         public MainViewModel(AppSettings settings)
         {
@@ -185,7 +199,7 @@ namespace UnlockServer.ViewModels
             ToggleMonitoringCommand = new RelayCommand(ToggleMonitoring);
             ShowWindowCommand = new RelayCommand(ShowWindow);
             ExitCommand = new RelayCommand(ExitApplication);
-            TestServerCommand = new RelayCommand(TestServer);
+            TestServerCommand = new RelayCommand(TestServer, _ => !IsTestingServer);
             SelectTabCommand = new RelayCommand(p =>
             {
                 if (p != null && int.TryParse(p.ToString(), out var tab))
@@ -196,6 +210,7 @@ namespace UnlockServer.ViewModels
             InstallLocalUnlockCommand = new RelayCommand(InstallLocalUnlock);
             UninstallLocalUnlockCommand = new RelayCommand(UninstallLocalUnlock);
             TestUnlockCommand = new RelayCommand(TestUnlock, _ => CanTestUnlock);
+            OpenPhoneLinkCommand = new RelayCommand(OpenPhoneLink);
 
             RefreshLocalUnlockStatus();
             InitializeUnlockManager();
@@ -299,8 +314,25 @@ namespace UnlockServer.ViewModels
             }
         }
 
-        private void TestServer(object parameter)
+        private void OpenPhoneLink(object parameter)
         {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-phone:")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch
+            {
+                ToastService.Show("无法打开 Windows「手机连接」，可在 Microsoft Store 中安装。");
+            }
+        }
+
+        private async void TestServer(object parameter)
+        {
+            if (IsTestingServer) return;
+            IsTestingServer = true;
             try
             {
                 if (!_configService.SaveSettings(Settings))
@@ -308,15 +340,19 @@ namespace UnlockServer.ViewModels
                     MessageDialog.ShowWarning("配置未完整保存，无法用新设置测试连接。");
                     return;
                 }
-                WanClient.reloadConfig();
-                if (WanClient.TestServer(out var message))
-                    MessageDialog.ShowSuccess(message);
+                var result = await WanClient.TestServerAsync();
+                if (result.Ok)
+                    MessageDialog.ShowSuccess(result.Message);
                 else
-                    MessageDialog.ShowWarning(message);
+                    MessageDialog.ShowWarning(result.Message);
             }
             catch (Exception ex)
             {
                 MessageDialog.ShowError("测试连接失败: " + ex.Message);
+            }
+            finally
+            {
+                IsTestingServer = false;
             }
         }
 
@@ -751,7 +787,9 @@ namespace UnlockServer.ViewModels
                     lockOnlyWhenIdle = Settings.LockOnlyWhenIdle,
                     idleLockSeconds = Settings.IdleLockSeconds,
                     requireAllDevices = Settings.RequireAllDevices,
-                    useLocalUnlock = Settings.UseLocalUnlock
+                    useLocalUnlock = Settings.UseLocalUnlock,
+                    enableClassicProbe = Settings.EnableClassicProbe,
+                    usePhoneLinkBle = Settings.UsePhoneLinkBle
                 };
                 _unlockManager.SetBoundDevices(BoundDevices);
                 _unlockManager.UpdategRssi = UpdateRssiDisplay;
@@ -859,7 +897,9 @@ namespace UnlockServer.ViewModels
                 Settings.UseLocalUnlock,
                 Settings.LockOnlyWhenIdle,
                 Settings.IdleLockSeconds,
-                Settings.LockWhenSeen);
+                Settings.LockWhenSeen,
+                Settings.EnableClassicProbe,
+                Settings.UsePhoneLinkBle);
             SyncBoundDevicesToManager(false);
         }
 

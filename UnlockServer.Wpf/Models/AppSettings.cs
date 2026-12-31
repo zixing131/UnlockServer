@@ -30,6 +30,8 @@ namespace UnlockServer.Models
         private int _presenceTimeout = 8;
         private bool _requireAllDevices;
         private bool _useLocalUnlock = true;
+        private bool _enableClassicProbe = true;
+        private bool _usePhoneLinkBle;
         private List<BoundDevice> _devices = new List<BoundDevice>();
 
         /// <summary>
@@ -220,6 +222,20 @@ namespace UnlockServer.Models
         {
             get => _useLocalUnlock;
             set => SetProperty(ref _useLocalUnlock, value);
+        }
+
+        /// <summary>定时对未连接的经典蓝牙设备发起低频 SDP 在场探测（适合 iPhone / 安卓手机）。</summary>
+        public bool EnableClassicProbe
+        {
+            get => _enableClassicProbe;
+            set => SetProperty(ref _enableClassicProbe, value);
+        }
+
+        /// <summary>配合 Windows 手机连接 (Phone Link)，按已配对 BLE 连接识别同名手机。</summary>
+        public bool UsePhoneLinkBle
+        {
+            get => _usePhoneLinkBle;
+            set => SetProperty(ref _usePhoneLinkBle, value);
         }
 
         public List<BoundDevice> Devices

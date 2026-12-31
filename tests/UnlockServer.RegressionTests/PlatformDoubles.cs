@@ -152,13 +152,18 @@ namespace UnlockServer.Services
         public static BluetoothService Shared { get; } = new BluetoothService();
         public readonly List<BluetoothDeviceModel> Devices = new List<BluetoothDeviceModel>();
         public int Users, BluetoothType, ScanSilenceSeconds;
-        public bool Stall, IsRefreshing;
+        public bool Stall, IsRefreshing, ClassicProbeReachable, PhoneLinkConnected;
         public bool IsScanning => Users > 0;
         public void AddScanUser(bool discovery = false) { Users++; }
         public void RemoveScanUser(bool discovery = false) { Users--; }
         public void PinAddresses(IEnumerable<string> addresses) { }
         public void ConfigureDeviceKeys(IEnumerable<BoundDevice> devices) { }
+        public void ConfigurePresenceOptions(bool enableClassicProbe, bool usePhoneLinkBle) { }
         public bool IsAddressConnected(string address) => false;
+        public bool IsClassicProbeReachable(string address, int timeoutSeconds) => ClassicProbeReachable;
+        public bool IsTransientProbeConnection(string address) => false;
+        public bool IsScanWarmingUp => false;
+        public bool IsPhoneLinkConnected(string deviceName) => PhoneLinkConnected;
         public bool LooksLikeScanStall() => Stall;
         public List<BluetoothDeviceModel> GetDevices() => new List<BluetoothDeviceModel>(Devices);
         public void RestartWatchers(string reason) { }

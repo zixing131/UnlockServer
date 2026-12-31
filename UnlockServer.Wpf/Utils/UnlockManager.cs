@@ -29,6 +29,8 @@ namespace UnlockServer
         public int presenceTimeout = 8;
         public bool requireAllDevices;
         public bool useLocalUnlock = true;
+        public bool enableClassicProbe = true;
+        public bool usePhoneLinkBle;
         public int actionWarnSeconds = 10;
         public bool lockOnlyWhenIdle = true;
         public int idleLockSeconds = 30;
@@ -134,6 +136,7 @@ namespace UnlockServer
                 {
                     _bluetooth.BluetoothType = bletype;
                     _bluetooth.ConfigureDeviceKeys(_bound);
+                    _bluetooth.ConfigurePresenceOptions(enableClassicProbe, usePhoneLinkBle);
                     _bluetooth.PinAddresses(_bound.Where(x => x.Enabled).Select(x => x.Address));
                 }
                 LogHelper.WriteLine($"绑定设备 {_bound.Count} 台，扫描模式 {bletype}");
@@ -159,6 +162,7 @@ namespace UnlockServer
                 _bluetooth = UnlockServer.Services.BluetoothService.Shared;
                 _bluetooth.BluetoothType = bletype;
                 _bluetooth.ConfigureDeviceKeys(_bound);
+                _bluetooth.ConfigurePresenceOptions(enableClassicProbe, usePhoneLinkBle);
                 _bluetooth.PinAddresses(_bound.Where(x => x.Enabled).Select(x => x.Address));
                 sessionSwitchClass.SessionLockAction = () =>
                 {
@@ -264,7 +268,7 @@ namespace UnlockServer
 
         public void ApplyRuntimeSettings(int threshold, int hysteresis, int timeout, int lockSec, int unlockSec,
             int warnSec, bool autoLock, bool autoUnlock, bool manualLock, bool manualUnlock, bool requireAll, bool localUnlock,
-            bool onlyIdle, int idleSec, bool relockWhenSeen)
+            bool onlyIdle, int idleSec, bool relockWhenSeen, bool classicProbe = true, bool phoneLinkBle = false)
         {
             lock (lockLock)
             {
@@ -285,6 +289,9 @@ namespace UnlockServer
                 useLocalUnlock = localUnlock;
                 lockOnlyWhenIdle = onlyIdle;
                 idleLockSeconds = idleSec < 1 ? 1 : idleSec;
+                enableClassicProbe = classicProbe;
+                usePhoneLinkBle = phoneLinkBle;
+                _bluetooth?.ConfigurePresenceOptions(enableClassicProbe, usePhoneLinkBle);
             }
         }
 
@@ -293,8 +300,8 @@ namespace UnlockServer
             var enabled = _bound.Where(d => d.Enabled).ToList();
             if (enabled.Count == 0) return 0;
             bool hasClassic = enabled.Any(d => d.BluetoothType == 1);
-            // 配置了 BLE RPA IRK 的经典设备（如 AirPods）需要同时监听 BLE 广播与经典链路
-            bool hasBle = enabled.Any(d => d.BluetoothType != 1 || d.HasIrk);
+            // 配置了 BLE RPA IRK 的经典设备或开启 Phone Link BLE 识别时，需要同时监听 BLE 与经典链路
+            bool hasBle = usePhoneLinkBle || enabled.Any(d => d.BluetoothType != 1 || d.HasIrk);
             if (hasClassic && hasBle) return 0;
             return hasClassic ? 1 : 2;
         }
@@ -345,20 +352,32 @@ namespace UnlockServer
                     short rssi = -100;
                     string status;
                     bool connected = _bluetooth.IsAddressConnected(bound.Address);
+                    bool transientProbeAcl = connected && _bluetooth.IsTransientProbeConnection(bound.Address);
+                    bool phoneLinkConnected = !connected && usePhoneLinkBle && _bluetooth.IsPhoneLinkConnected(bound.Name);
                     bool hasRecentSignal = found != null && found.HasRecentSignal(now, presenceTimeout);
+                    bool classicProbeHere = (!connected || transientProbeAcl) && !phoneLinkConnected && !hasRecentSignal &&
+                        enableClassicProbe && bound.BluetoothType == 1 && !(bound.RequireLidOpen && bound.HasIrk) &&
+                        _bluetooth.IsClassicProbeReachable(bound.Address, presenceTimeout);
                     bool freshHere = false;
 
                     if (hasRecentSignal)
                         rssi = found.Rssi;
 
-                    if (connected)
+                    if ((connected && !transientProbeAcl) || phoneLinkConnected)
                     {
                         inRange = true;
                         freshHere = true;
-                        var hint = found != null && found.IsAirPodsAdvert && !string.IsNullOrEmpty(found.ProximityHint)
-                            ? $" · {found.ProximityHint}"
-                            : "";
-                        status = rssi > -100 ? $"{rssi} dBm · 已连接{hint}" : $"已连接{hint}";
+                        if (phoneLinkConnected)
+                        {
+                            status = "已连接 · 手机连接";
+                        }
+                        else
+                        {
+                            var hint = found != null && found.IsAirPodsAdvert && !string.IsNullOrEmpty(found.ProximityHint)
+                                ? $" · {found.ProximityHint}"
+                                : "";
+                            status = rssi > -100 ? $"{rssi} dBm · 已连接{hint}" : $"已连接{hint}";
+                        }
                     }
                     else if (hasRecentSignal)
                     {
@@ -380,13 +399,22 @@ namespace UnlockServer
                             status = $"{rssi} dBm{hint}";
                         }
                     }
+                    else if (classicProbeHere || transientProbeAcl)
+                    {
+                        inRange = true;
+                        freshHere = true;
+                        status = "在附近 · 主动探测";
+                    }
                     else
                     {
                         inRange = !islocked && !scanHealthy &&
                             _inRangeByAddress.TryGetValue(bound.Address, out var previous) && previous;
-                        status = !scanHealthy || found?.LastSeen == DateTime.MinValue
-                            ? "正在寻找"
-                            : found == null ? "不在附近" : "已离开";
+                        if (!scanHealthy || _bluetooth.IsScanWarmingUp)
+                            status = "正在寻找";
+                        else if (found != null && found.IsAirPodsAdvert && (found.InClosedCase || found.LidOpen == false))
+                            status = "盒盖已合";
+                        else
+                            status = found == null || found.LastSeen == DateTime.MinValue ? "不在附近" : "已离开";
                     }
 
                     _inRangeByAddress[bound.Address] = inRange;

@@ -159,6 +159,45 @@ namespace UnlockServer
             !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password);
 
         /// <summary>
+        /// 异步探测解锁服务端口是否可连，不阻塞 UI 线程，不发送凭据。
+        /// </summary>
+        public static async System.Threading.Tasks.Task<(bool Ok, string Message)> TestServerAsync()
+        {
+            return await System.Threading.Tasks.Task.Run(async () =>
+            {
+                try
+                {
+                    reloadConfig();
+                    var (ip, port, _, _) = GetConfig();
+                    if (string.IsNullOrEmpty(ip) || port <= 0)
+                        return (false, "请先填写服务器地址和端口");
+
+                    using (var client = new System.Net.Sockets.TcpClient())
+                    {
+                        var connectTask = client.ConnectAsync(ip, port);
+                        var timeoutTask = System.Threading.Tasks.Task.Delay(2000);
+                        var finished = await System.Threading.Tasks.Task.WhenAny(connectTask, timeoutTask).ConfigureAwait(false);
+                        if (finished != connectTask)
+                        {
+                            // 关闭 socket 以中止正在进行的异步连接并吞掉后续异常
+                            try { client.Close(); } catch { }
+                            _ = connectTask.ContinueWith(t => { var _ = t.Exception; },
+                                System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+                            return (false, $"无法连接 {ip}:{port}，请先启动远程解锁服务");
+                        }
+                        await connectTask.ConfigureAwait(false);
+                    }
+
+                    return (true, $"已连接到 {ip}:{port}");
+                }
+                catch (Exception ex)
+                {
+                    return (false, $"连接失败: {ex.Message}");
+                }
+            }).ConfigureAwait(false);
+        }
+
+        /// <summary>
         /// 仅探测解锁服务端口是否可连，不发送凭据。
         /// </summary>
         public static bool TestServer(out string message)

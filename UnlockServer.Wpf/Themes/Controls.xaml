@@ -423,6 +423,7 @@
 
     <!-- 分段标签页按钮 -->
     <Style x:Key="TabChipStyle" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
         <Setter Property="FontFamily" Value="{StaticResource DefaultFont}"/>
