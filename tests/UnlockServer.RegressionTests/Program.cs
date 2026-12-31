@@ -859,6 +859,61 @@ class Program
             Assert(LocalUnlock.Requests == 2 && lastStatus == "已连接 · 手机连接",
                 "Phone Link BLE connection did not authorize unlock");
         });
+        Test("re-enabling a device keeps searching state during initial probe instead of flashing away", () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            var manager = Manager(() => now);
+            manager.isautolock = true;
+            manager.lockDelay = 0;
+            manager.actionWarnSeconds = 0;
+            manager.enableClassicProbe = true;
+            string deviceStatus = null;
+            string summary = null;
+            manager.UpdateDevicePresence = (_, _, _, s) => deviceStatus = s;
+            manager.UpdategRssi = (t, _) => summary = t;
+
+            // Disable then re-enable the device while monitoring is active
+            manager.SetBoundDevices(new[]
+            {
+                new BoundDevice { Name = "一加 13T", Address = Address, BluetoothType = 1, Enabled = false }
+            });
+            Tick(manager);
+            Assert(summary == "暂无已启用设备", "disabling all devices did not update summary");
+
+            manager.SetBoundDevices(new[]
+            {
+                new BoundDevice { Name = "一加 13T", Address = Address, BluetoothType = 1, Enabled = true }
+            });
+            Tick(manager);
+            Assert(deviceStatus == "正在寻找" && summary == "正在寻找 一加 13T" && WanClient.Locks == 0,
+                $"re-enabled device flashed away before probe completed: device='{deviceStatus}', summary='{summary}'");
+
+            // Probe succeeds within warmup -> immediately transitions to nearby
+            BluetoothService.Shared.ClassicProbeReachable = true;
+            now += 2 * Stopwatch.Frequency;
+            Tick(manager);
+            Assert(deviceStatus == "在附近 · 主动探测" && summary == "一加 13T 在附近",
+                $"probe hit did not exit warmup immediately: device='{deviceStatus}', summary='{summary}'");
+
+            // Disable and re-enable when truly away -> stays searching during warmup, then reports away after warmup expires
+            BluetoothService.Shared.ClassicProbeReachable = false;
+            manager.SetBoundDevices(new[]
+            {
+                new BoundDevice { Name = "一加 13T", Address = Address, BluetoothType = 1, Enabled = false }
+            });
+            manager.SetBoundDevices(new[]
+            {
+                new BoundDevice { Name = "一加 13T", Address = Address, BluetoothType = 1, Enabled = true }
+            });
+            Tick(manager);
+            Assert(deviceStatus == "正在寻找" && WanClient.Locks == 0,
+                "newly re-enabled away device skipped initial searching window");
+
+            now += 11 * Stopwatch.Frequency;
+            Tick(manager);
+            Assert(deviceStatus == "不在附近" && summary == "一加 13T 不在附近",
+                $"device did not settle to away after warmup expired: device='{deviceStatus}', summary='{summary}'");
+        });
         Console.WriteLine("All regression scenarios passed (OS/Bluetooth side effects simulated).");
     }
 }

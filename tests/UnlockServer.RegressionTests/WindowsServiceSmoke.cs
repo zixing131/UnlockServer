@@ -63,6 +63,22 @@ class WindowsServiceSmoke
             var current = File.ReadAllText(Path.Combine(directory, $"log_{afterMidnight:yyyyMMdd}.txt"));
             Check(previous.Trim() == "before midnight" && current.Trim() == "after midnight",
                 "logging recovers from a directory failure and switches files after midnight");
+
+            var cleanupDay = afterMidnight.AddDays(1);
+            var expiredDay = cleanupDay.AddDays(-15);
+            var keptDay = cleanupDay.AddDays(-14);
+            var expiredFile = Path.Combine(directory, $"log_{expiredDay:yyyyMMdd}.txt");
+            var expiredRotated = Path.Combine(directory, $"log_{expiredDay:yyyyMMdd}_120000.txt");
+            var keptFile = Path.Combine(directory, $"log_{keptDay:yyyyMMdd}.txt");
+            var unrelated = Path.Combine(directory, "notes.txt");
+            File.WriteAllText(expiredFile, "old");
+            File.WriteAllText(expiredRotated, "old rotated");
+            File.WriteAllText(keptFile, "recent");
+            File.WriteAllText(unrelated, "keep me");
+            write.Invoke(null, new object[] { directory, "next day triggers cleanup", cleanupDay });
+            Check(!File.Exists(expiredFile) && !File.Exists(expiredRotated) &&
+                File.Exists(keptFile) && File.Exists(unrelated),
+                "logging automatically cleans up log files older than 15 days");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -329,10 +345,20 @@ class WindowsServiceSmoke
         try
         {
             var settings = new AppSettings { ServerIp = "192.0.2.10", Username = "test", UseLocalUnlock = false };
-            settings.Devices.Add(new BoundDevice { Name = "Watch", Address = first, BluetoothType = 2 });
+            const string sampleIrk = "EC0234A357C8AD05341010A60A397D9B";
+            const string sampleEnc = "3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C";
+            settings.Devices.Add(new BoundDevice
+            {
+                Name = "Watch", Address = first, BluetoothType = 2,
+                IrkHex = sampleIrk, EncKeyHex = sampleEnc, RequireLidOpen = true
+            });
             settings.Devices.Add(new BoundDevice { Name = "Phone", Address = second, BluetoothType = 1 });
             var args = new object[] { settings, ini, devices };
             Check((bool)save.Invoke(null, args), "the configuration and device list are saved together");
+            var savedDevicesJson = File.ReadAllText(devices);
+            Check(!savedDevicesJson.Contains(sampleIrk) && !savedDevicesJson.Contains(sampleEnc) &&
+                savedDevicesJson.Contains("dpapi:"),
+                "devices.json encrypts IRK and ENC_KEY with DPAPI instead of storing plaintext");
             iniPath.SetValue(null, ini);
             var baseEntry = UnlockServer.OperateIniFile.ReadIniData("setting", "base", "", ini);
             Check(!string.IsNullOrEmpty(baseEntry) &&
@@ -356,8 +382,10 @@ class WindowsServiceSmoke
             }
 
             var reloaded = (AppSettings)loadConfiguration.Invoke(null, new object[] { devices });
-            Check(reloaded.Devices.Count == 2 && !reloaded.UseLocalUnlock && reloaded.ServerIp == settings.ServerIp,
-                "retry after a startup read failure returns the original configuration");
+            Check(reloaded.Devices.Count == 2 && !reloaded.UseLocalUnlock && reloaded.ServerIp == settings.ServerIp &&
+                reloaded.Devices[0].IrkHex == sampleIrk && reloaded.Devices[0].EncKeyHex == sampleEnc &&
+                reloaded.Devices[0].RequireLidOpen,
+                "retry after a startup read failure returns the original configuration and decrypts device keys");
 
             File.WriteAllText(devices, "invalid JSON");
             try
@@ -732,7 +760,7 @@ class WindowsServiceSmoke
             Check(service.GetDeviceByAddress(Address).LastSeen == seen, "connection changes do not refresh RSSI age");
 
             // HCI ACL link events immediately override stale watcher Classic state and avoid 12s disconnect stall.
-            service.PinAddress(Address);
+            Set(service, "_pinned", new HashSet<string>(new[] { Address }, StringComparer.OrdinalIgnoreCase));
             Call(service, "SetWatcherConnection", Address, "Classic", true);
             Call(service, "OnHciLinkChanged", Address, (byte)1, true);
             Check(service.IsAddressConnected(Address), "HCI ACL up marks device connected");

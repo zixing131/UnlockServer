@@ -76,6 +76,7 @@ namespace UnlockServer.Services
         private readonly ConcurrentDictionary<string, long> _classicProbeAclUntil =
             new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private int _classicProbeLoopRunning;
+        private int _classicProbePending;
         private readonly BluetoothRpaResolver _rpaResolver = new BluetoothRpaResolver();
         private BluetoothLinkMonitor _linkMonitor;
         private bool _powerSubscribed;
@@ -226,6 +227,13 @@ namespace UnlockServer.Services
                     if (!probeTargets.Contains(key))
                         _classicProbeMisses.TryRemove(key, out _);
                 }
+                foreach (var key in _lastClassicProbeAttempt.Keys.ToArray())
+                {
+                    if (!probeTargets.Contains(key))
+                        _lastClassicProbeAttempt.TryRemove(key, out _);
+                }
+                if (IsScanning && _enableClassicProbe && probeTargets.Count > 0)
+                    TriggerClassicSdpProbes();
             }
             _rpaResolver.Configure(bindings);
         }
@@ -1145,7 +1153,11 @@ namespace UnlockServer.Services
             if (due.Count == 0) return;
             // 经典蓝牙适配器同一时刻只能寻呼一台设备，必须串行探测，避免多台手机同时查询互相超时抖动。
             if (Interlocked.CompareExchange(ref _classicProbeLoopRunning, 1, 0) != 0)
+            {
+                Interlocked.Exchange(ref _classicProbePending, 1);
                 return;
+            }
+            Interlocked.Exchange(ref _classicProbePending, 0);
 
             Task.Run(async () =>
             {
@@ -1178,6 +1190,14 @@ namespace UnlockServer.Services
                 finally
                 {
                     Interlocked.Exchange(ref _classicProbeLoopRunning, 0);
+                    if (Interlocked.Exchange(ref _classicProbePending, 0) != 0)
+                    {
+                        lock (_scanLock)
+                        {
+                            if (IsScanning && !_isDisposed && generation == _scanGeneration && _enableClassicProbe)
+                                TriggerClassicSdpProbes();
+                        }
+                    }
                 }
             });
         }
@@ -1280,6 +1300,8 @@ namespace UnlockServer.Services
             {
                 if (_pinnedAttachGeneration != generation) return;
                 _pinnedAttachGeneration = null;
+                if (IsScanning && !_isDisposed && _enableClassicProbe && _classicProbeTargets.Count > 0)
+                    TriggerClassicSdpProbes();
                 if (!_attachPinnedAgain) return;
                 _attachPinnedAgain = false;
                 AttachPinnedDevices();

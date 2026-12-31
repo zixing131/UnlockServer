@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.Serialization.Json;
+using System.Security.Cryptography;
+using System.Text;
 using UnlockServer.Models;
 
 namespace UnlockServer.Services
@@ -208,14 +211,23 @@ namespace UnlockServer.Services
             return devices;
         }
 
+        private const string DpapiPrefix = "dpapi:";
+
         private static List<BoundDevice> LoadDevices(string path)
         {
             using (var stream = OpenExistingFile(path))
             {
                 if (stream == null) return null;
                 var serializer = new DataContractJsonSerializer(typeof(List<BoundDevice>));
-                return serializer.ReadObject(stream) as List<BoundDevice> ??
+                var list = serializer.ReadObject(stream) as List<BoundDevice> ??
                     throw new InvalidDataException("绑定设备文件格式无效。");
+                foreach (var device in list)
+                {
+                    if (device == null) continue;
+                    device.IrkHex = UnprotectDeviceSecret(device.IrkHex);
+                    device.EncKeyHex = UnprotectDeviceSecret(device.EncKeyHex);
+                }
+                return list;
             }
         }
 
@@ -228,11 +240,53 @@ namespace UnlockServer.Services
 
         private static void SaveDevices(List<BoundDevice> devices, string path)
         {
+            var persisted = (devices ?? new List<BoundDevice>())
+                .Where(d => d != null)
+                .Select(d => new BoundDevice
+                {
+                    Name = d.Name,
+                    Address = d.Address,
+                    BluetoothType = d.BluetoothType,
+                    Enabled = d.Enabled,
+                    RequireLidOpen = d.RequireLidOpen,
+                    IrkHex = ProtectDeviceSecret(d.IrkHex),
+                    EncKeyHex = ProtectDeviceSecret(d.EncKeyHex)
+                })
+                .ToList();
+
             var serializer = new DataContractJsonSerializer(typeof(List<BoundDevice>));
             using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                serializer.WriteObject(stream, devices ?? new List<BoundDevice>());
+                serializer.WriteObject(stream, persisted);
                 stream.Flush(true);
+            }
+        }
+
+        private static string ProtectDeviceSecret(string plain)
+        {
+            if (string.IsNullOrWhiteSpace(plain)) return "";
+            if (plain.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return plain;
+            var bytes = Encoding.UTF8.GetBytes(plain.Trim());
+            var sealedBytes = ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser);
+            return DpapiPrefix + Convert.ToBase64String(sealedBytes);
+        }
+
+        private static string UnprotectDeviceSecret(string stored)
+        {
+            if (string.IsNullOrWhiteSpace(stored)) return "";
+            if (!stored.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+                return stored.Trim();
+            try
+            {
+                var sealedBytes = Convert.FromBase64String(stored.Substring(DpapiPrefix.Length));
+                var plainBytes = ProtectedData.Unprotect(sealedBytes, null, DataProtectionScope.CurrentUser);
+                try { return Encoding.UTF8.GetString(plainBytes).Trim(); }
+                finally { Array.Clear(plainBytes, 0, plainBytes.Length); }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.WriteLine($"解密设备密钥失败: {ex.Message}");
+                return "";
             }
         }
 

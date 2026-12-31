@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -14,6 +15,7 @@ namespace UnlockServer
         private static string logFilePath;
         private static readonly int maxLogFileSizeInMB = 10;
         private static readonly int maxLogFileLines = 10000;
+        private const int MaxLogRetentionDays = 15;
         private static int currentLineCount = 0;
 
         private static void InitializeLineCount()
@@ -72,6 +74,7 @@ namespace UnlockServer
                     {
                         logFilePath = todayPath;
                         InitializeLineCount();
+                        CleanupExpiredLogs(directory, now);
                     }
                     CheckAndRotateLogFile(now);
 
@@ -116,6 +119,38 @@ namespace UnlockServer
                     );
                     File.Move(logFilePath, backupPath);
                     currentLineCount = 0;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void CleanupExpiredLogs(string directory, DateTime now)
+        {
+            try
+            {
+                // 保留最近 15 天（含当天）的日志文件，早于 cutoff 的日志自动清理
+                var cutoffDate = now.Date.AddDays(-(MaxLogRetentionDays - 1));
+                foreach (var file in Directory.GetFiles(directory, "log_*.txt"))
+                {
+                    DateTime fileDate;
+                    var name = Path.GetFileNameWithoutExtension(file);
+                    if (name != null && name.Length >= 12 &&
+                        DateTime.TryParseExact(name.Substring(4, 8), "yyyyMMdd",
+                            CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    {
+                        fileDate = parsedDate.Date;
+                    }
+                    else
+                    {
+                        fileDate = File.GetLastWriteTime(file).Date;
+                    }
+
+                    if (fileDate < cutoffDate)
+                    {
+                        try { File.Delete(file); } catch { }
+                    }
                 }
             }
             catch

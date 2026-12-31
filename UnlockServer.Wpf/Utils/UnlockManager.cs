@@ -40,6 +40,8 @@ namespace UnlockServer
 
         private readonly List<BoundDevice> _bound = new List<BoundDevice>();
         private readonly Dictionary<string, bool> _inRangeByAddress = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, long> _deviceWarmupUntil = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private const int DeviceEnableWarmupSeconds = 10;
         private CancellationTokenSource _monitorCancellation;
         private CancellationTokenSource _unlockRequestCancellation;
         private Task _unlockWorker = Task.CompletedTask;
@@ -117,8 +119,13 @@ namespace UnlockServer
                 CancelUnlockRequest();
                 DismissPending();
                 var previous = new Dictionary<string, bool>(_inRangeByAddress, StringComparer.OrdinalIgnoreCase);
+                var previouslyEnabled = new HashSet<string>(
+                    _bound.Where(x => x.Enabled).Select(x => x.Address),
+                    StringComparer.OrdinalIgnoreCase);
+                var now = _getTimestamp();
                 _bound.Clear();
                 _inRangeByAddress.Clear();
+                var activeEnabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (devices != null)
                 {
                     foreach (var d in devices)
@@ -126,9 +133,20 @@ namespace UnlockServer
                         if (d == null || string.IsNullOrWhiteSpace(d.Address)) continue;
                         d.Address = BluetoothDiscover.NormalizeAddress(d.Address) ?? d.Address;
                         _bound.Add(d);
-                        if (previous.TryGetValue(d.Address, out var wasInRange))
-                            _inRangeByAddress[d.Address] = wasInRange;
+                        if (d.Enabled)
+                        {
+                            activeEnabled.Add(d.Address);
+                            if (previouslyEnabled.Contains(d.Address) && previous.TryGetValue(d.Address, out var wasInRange))
+                                _inRangeByAddress[d.Address] = wasInRange;
+                            else if (_bluetooth != null)
+                                _deviceWarmupUntil[d.Address] = now + DeviceEnableWarmupSeconds * Stopwatch.Frequency;
+                        }
                     }
+                }
+                foreach (var key in _deviceWarmupUntil.Keys.ToList())
+                {
+                    if (!activeEnabled.Contains(key))
+                        _deviceWarmupUntil.Remove(key);
                 }
 
                 bletype = ResolveScanType();
@@ -257,6 +275,7 @@ namespace UnlockServer
             _unlockTestVersion++;
             _unlockTestCancellation?.Cancel();
             DismissPending();
+            _deviceWarmupUntil.Clear();
             sessionSwitchClass?.Close();
             if (_ownsScan)
             {
@@ -325,6 +344,7 @@ namespace UnlockServer
                 if (enabled.Count == 0)
                 {
                     DismissPending();
+                    UpdategRssi?.Invoke("暂无已启用设备", false);
                     if (LocalUnlock.ConsumeUnlockNow(out var emptySession, out var unboundClick))
                         LocalUnlock.WriteUnlockHint("away", emptySession, unboundClick);
                     return;
@@ -342,6 +362,7 @@ namespace UnlockServer
                 int inRangeCount = 0;
                 int freshInRangeCount = 0;
                 short bestRssi = -100;
+                bool anyDeviceWarmingUp = false;
 
                 foreach (var bound in enabled)
                 {
@@ -359,12 +380,21 @@ namespace UnlockServer
                         enableClassicProbe && bound.BluetoothType == 1 && !(bound.RequireLidOpen && bound.HasIrk) &&
                         _bluetooth.IsClassicProbeReachable(bound.Address, presenceTimeout);
                     bool freshHere = false;
+                    bool deviceWarmingUp = false;
+                    if (_deviceWarmupUntil.TryGetValue(bound.Address, out var warmupUntil))
+                    {
+                        if (timestamp < warmupUntil)
+                            deviceWarmingUp = true;
+                        else
+                            _deviceWarmupUntil.Remove(bound.Address);
+                    }
 
                     if (hasRecentSignal)
                         rssi = found.Rssi;
 
                     if ((connected && !transientProbeAcl) || phoneLinkConnected)
                     {
+                        _deviceWarmupUntil.Remove(bound.Address);
                         inRange = true;
                         freshHere = true;
                         if (phoneLinkConnected)
@@ -381,6 +411,7 @@ namespace UnlockServer
                     }
                     else if (hasRecentSignal)
                     {
+                        _deviceWarmupUntil.Remove(bound.Address);
                         if (bound.RequireLidOpen && found.IsAirPodsAdvert &&
                             (found.InClosedCase || found.LidOpen == false))
                         {
@@ -401,15 +432,18 @@ namespace UnlockServer
                     }
                     else if (classicProbeHere || transientProbeAcl)
                     {
+                        _deviceWarmupUntil.Remove(bound.Address);
                         inRange = true;
                         freshHere = true;
                         status = "在附近 · 主动探测";
                     }
                     else
                     {
+                        if (deviceWarmingUp)
+                            anyDeviceWarmingUp = true;
                         inRange = !islocked && !scanHealthy &&
                             _inRangeByAddress.TryGetValue(bound.Address, out var previous) && previous;
-                        if (!scanHealthy || _bluetooth.IsScanWarmingUp)
+                        if (!scanHealthy || _bluetooth.IsScanWarmingUp || deviceWarmingUp)
                             status = "正在寻找";
                         else if (found != null && found.IsAirPodsAdvert && (found.InClosedCase || found.LidOpen == false))
                             status = "盒盖已合";
@@ -432,7 +466,8 @@ namespace UnlockServer
                 bool freshInRange = requireAllDevices ? freshInRangeCount == enabled.Count : freshInRangeCount > 0;
                 _combinedInRange = isInRange;
 
-                var title = BuildPresenceSummary(enabled, freshInRangeCount, bestRssi, freshInRange, scanHealthy);
+                var title = BuildPresenceSummary(enabled, freshInRangeCount, bestRssi, freshInRange, scanHealthy,
+                    _bluetooth.IsScanWarmingUp || anyDeviceWarmingUp);
                 UpdategRssi?.Invoke(title, freshInRange);
 
                 var shouldLog = ElapsedSeconds(_lastTickLog, timestamp) >= 15;
@@ -529,10 +564,13 @@ namespace UnlockServer
                         DismissPending();
                     }
                 }
-                else if (!scanHealthy)
+                else if (!scanHealthy || anyDeviceWarmingUp)
                 {
                     DismissPending();
-                    if (shouldLog) LogHelper.WriteLine("蓝牙扫描中断，暂不按离开处理");
+                    if (shouldLog)
+                        LogHelper.WriteLine(anyDeviceWarmingUp
+                            ? "新启用设备正在初次探测，暂不按离开处理"
+                            : "蓝牙扫描中断，暂不按离开处理");
                 }
                 else
                 {
@@ -591,10 +629,19 @@ namespace UnlockServer
         }
 
         private static string BuildPresenceSummary(List<BoundDevice> enabled, int inRangeCount, short bestRssi,
-            bool isInRange, bool scanHealthy)
+            bool isInRange, bool scanHealthy, bool isWarmingUp)
         {
             if (!scanHealthy && !isInRange)
                 return "正在重新寻找设备";
+            if (isWarmingUp && !isInRange)
+            {
+                if (enabled.Count == 1)
+                {
+                    var name = string.IsNullOrWhiteSpace(enabled[0].DisplayName) ? "设备" : enabled[0].DisplayName;
+                    return $"正在寻找 {name}";
+                }
+                return "正在寻找设备";
+            }
 
             if (enabled.Count == 1)
             {

@@ -531,6 +531,12 @@ namespace UnlockServer.ViewModels
         private void AttachDevice(BoundDevice device)
         {
             if (device == null) return;
+            if (!device.Enabled)
+            {
+                device.IsInRange = false;
+                device.Rssi = -100;
+                device.StatusText = "已停用";
+            }
             device.PropertyChanged -= BoundDeviceOnPropertyChanged;
             device.PropertyChanged += BoundDeviceOnPropertyChanged;
         }
@@ -544,6 +550,19 @@ namespace UnlockServer.ViewModels
         private void BoundDeviceOnPropertyChanged(object sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName != nameof(BoundDevice.Enabled)) return;
+            if (sender is BoundDevice device)
+            {
+                if (!device.Enabled)
+                {
+                    device.IsInRange = false;
+                    device.Rssi = -100;
+                    device.StatusText = "已停用";
+                }
+                else
+                {
+                    device.StatusText = IsMonitoring ? "正在寻找" : "等待中";
+                }
+            }
             SaveBoundDevices(false);
         }
 
@@ -842,15 +861,9 @@ namespace UnlockServer.ViewModels
         private void SyncBoundDevicesToManager(bool restartIfNeeded)
         {
             if (_unlockManager == null) return;
-            var oldType = _unlockManager.bletype;
+            // SetBoundDevices 内部已热切换 BluetoothType (SyncWatchers)、密钥、探测目标与连接监听，
+            // 不再整套 Stop/Start 重启监控，避免把其他未改动设备的在场状态清回「正在寻找」。
             _unlockManager.SetBoundDevices(BoundDevices);
-            if (!IsMonitoring) return;
-            if (restartIfNeeded || _unlockManager.bletype != oldType)
-            {
-                _monitorVersion++;
-                _unlockManager.Stop();
-                _unlockManager.Start();
-            }
         }
 
         private void UpdateRssiDisplay(string displayText, bool inRange)
@@ -872,7 +885,7 @@ namespace UnlockServer.ViewModels
                 if (!IsMonitoring || version != _monitorVersion) return;
                 var device = BoundDevices.FirstOrDefault(d =>
                     address.Equals(d.NormalizedAddress, StringComparison.OrdinalIgnoreCase));
-                if (device == null) return;
+                if (device == null || !device.Enabled) return;
                 device.Rssi = rssi;
                 device.IsInRange = inRange;
                 device.StatusText = status;
