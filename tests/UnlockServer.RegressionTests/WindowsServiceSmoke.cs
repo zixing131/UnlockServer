@@ -295,6 +295,13 @@ class WindowsServiceSmoke
             publish.Invoke(null, new object[] { packaged, installed, (Action<string>)(_ => { }), checkExisting });
             Check(File.ReadAllText(installed) == "new bundle" && Directory.GetFiles(root).Length == 2,
                 "successful preparation publishes the complete new component");
+            var readVersion = typeof(UnlockServer.LocalUnlock).GetMethod("ReadProviderVersion", BindingFlags.Static | BindingFlags.NonPublic);
+            var dllPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UnlockServer.Provider.dll");
+            if (File.Exists(dllPath))
+            {
+                var ver = (string)readVersion.Invoke(null, new object[] { dllPath });
+                Check(ver == "v2.5.0", "compiled UnlockServer.Provider.dll exposes Win32 FileVersion v2.5.0");
+            }
             var orphan = installed + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(orphan, "interrupted bundle");
             var remove = typeof(UnlockServer.LocalUnlock).GetMethod("TryRemovePublishedFiles", BindingFlags.Static | BindingFlags.NonPublic);

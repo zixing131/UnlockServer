@@ -37,17 +37,19 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <Border Width="34" Height="34" CornerRadius="10" Background="{StaticResource PrimaryGradientBrush}" Margin="0,0,10,0">
-                        <TextBlock Text="U" FontSize="16" FontWeight="Bold" Foreground="White"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Border Width="36" Height="36" CornerRadius="10" Background="{StaticResource PrimaryGradientBrush}" Margin="0,0,12,0">
+                        <Path Data="M7,2 L13,7 L9.5,10 L13,13 L7,18 L7,11.5 L4,14 L3,13 L6.5,10 L3,7 L4,6 L7,8.5 Z M8.5,5.3 L8.5,8.7 L10.7,7 Z M8.5,11.3 L8.5,14.7 L10.7,13 Z"
+                              Fill="White" Stretch="Uniform" Width="16" Height="18"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="蓝牙解锁" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
-                            <TextBlock Text="{Binding AppVersion}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"
-                                       Margin="8,4,0,0" VerticalAlignment="Center"/>
+                            <Border Background="{StaticResource PrimaryTintBrush}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding AppVersion}" FontSize="10" FontWeight="Medium" Foreground="{StaticResource PrimaryLightBrush}"/>
+                            </Border>
                         </StackPanel>
-                        <TextBlock Text="靠近解锁  ·  离开锁屏" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                        <TextBlock Text="靠近自动解锁  ·  离开自动锁屏" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal">
                         <Border Background="{StaticResource CardBrush}" CornerRadius="10" Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center">
@@ -107,9 +109,11 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
-                        <TextBlock Text="{Binding SetupHint}" FontSize="11" Foreground="{StaticResource WarningBrush}"
-                                   TextWrapping="Wrap" Margin="0,4,12,0"
-                                   Visibility="{Binding HasSetupHint, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                        <Border Background="{StaticResource WarningTintBrush}" BorderBrush="#44F5B942" BorderThickness="1"
+                                CornerRadius="8" Padding="8,5" Margin="0,7,10,0"
+                                Visibility="{Binding HasSetupHint, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <TextBlock Text="{Binding SetupHint}" FontSize="11" Foreground="{StaticResource WarningBrush}" TextWrapping="Wrap"/>
+                        </Border>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
                         <Button Command="{Binding ToggleMonitoringCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="14,8" Margin="0,0,8,0">
@@ -137,16 +141,24 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}" CornerRadius="10" Padding="4" Margin="0,0,0,10">
+                <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="11" Padding="4" Margin="0,0,0,10">
                     <UniformGrid Columns="3">
                         <Button Content="设备" Command="{Binding SelectTabCommand}" CommandParameter="0">
                             <Button.Style>
                                 <Style TargetType="Button" BasedOn="{StaticResource TabChipStyle}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsTabDevices}" Value="True">
-                                            <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+                                            <Setter Property="Background" Value="{StaticResource PrimaryGradientBrush}"/>
                                             <Setter Property="Foreground" Value="White"/>
                                         </DataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsTabDevices}" Value="False"/>
+                                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Background" Value="{StaticResource SurfaceHoverBrush}"/>
+                                            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                                        </MultiDataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </Button.Style>
@@ -156,9 +168,17 @@
                                 <Style TargetType="Button" BasedOn="{StaticResource TabChipStyle}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsTabUnlock}" Value="True">
-                                            <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+                                            <Setter Property="Background" Value="{StaticResource PrimaryGradientBrush}"/>
                                             <Setter Property="Foreground" Value="White"/>
                                         </DataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsTabUnlock}" Value="False"/>
+                                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Background" Value="{StaticResource SurfaceHoverBrush}"/>
+                                            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                                        </MultiDataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </Button.Style>
@@ -168,9 +188,17 @@
                                 <Style TargetType="Button" BasedOn="{StaticResource TabChipStyle}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsTabRules}" Value="True">
-                                            <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+                                            <Setter Property="Background" Value="{StaticResource PrimaryGradientBrush}"/>
                                             <Setter Property="Foreground" Value="White"/>
                                         </DataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsTabRules}" Value="False"/>
+                                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Background" Value="{StaticResource SurfaceHoverBrush}"/>
+                                            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                                        </MultiDataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </Button.Style>
@@ -198,7 +226,7 @@
                             </StackPanel>
                             <ListBox ItemsSource="{Binding BoundDevices}" Style="{StaticResource ModernListBoxStyle}" Margin="6"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                     ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      Visibility="{Binding HasNoDevices, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Inverse}">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
@@ -261,7 +289,7 @@
                                                 <CheckBox Content="启用" IsChecked="{Binding Enabled}" Style="{StaticResource ToggleSwitchStyle}" FontSize="11" Margin="0,6,0,0"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button Content="RPA" Style="{StaticResource GhostButtonStyle}"
+                                                <Button Content="RPA" Style="{StaticResource SubtleButtonStyle}"
                                                         ToolTip="配置 AirPods 开盒检测与随机 MAC (IRK)"
                                                         Command="{Binding DataContext.ConfigureDeviceRpaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                         CommandParameter="{Binding}" Margin="0,0,2,0"/>
@@ -322,19 +350,30 @@
                                 <PasswordBox x:Name="PasswordBox" Style="{StaticResource ModernPasswordBoxStyle}" PasswordChanged="PasswordBox_PasswordChanged"/>
                             </StackPanel>
                         </Grid>
-                        <TextBlock Grid.Row="3" Text="{Binding LocalUnlockStatus}" FontSize="11" Margin="0,0,0,8"
-                                   MinHeight="18" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/>
+                        <Border Grid.Row="3" CornerRadius="8" Padding="10,6" Margin="0,0,0,10">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{StaticResource WarningTintBrush}"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsLocalUnlockReady}" Value="True">
-                                            <Setter Property="Foreground" Value="{StaticResource SuccessBrush}"/>
+                                            <Setter Property="Background" Value="{StaticResource SuccessTintBrush}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
+                            </Border.Style>
+                            <TextBlock Text="{Binding LocalUnlockStatus}" FontSize="11" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsLocalUnlockReady}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource SuccessBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Border>
                         <CheckBox Grid.Row="4" Content="优先使用本机解锁" Style="{StaticResource ToggleSwitchStyle}"
                                   IsChecked="{Binding Settings.UseLocalUnlock}" FontSize="12" Margin="0,0,0,8"/>
                         <Grid Grid.Row="5" Height="36">
@@ -371,100 +410,102 @@
                     </Grid>
                 </Border>
 
-                <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="12"
+                <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="14"
                         Visibility="{Binding IsTabRules, Converter={StaticResource BoolToVisibilityConverter}}">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="12"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="8"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="8"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="14"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="8"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="8"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
 
-                        <TextBlock Text="开关" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextDisabledBrush}" Margin="2,0,0,8"/>
-                        <UniformGrid Grid.Row="1" Columns="2" Rows="4">
-                            <CheckBox Content="离开后自动锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoLock}" FontSize="12" Margin="0,0,12,8"/>
-                            <CheckBox Content="靠近后自动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoUnlock}" FontSize="12" Margin="0,0,0,8"/>
-                            <CheckBox Content="开机后自动运行" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoStart}" FontSize="12" Margin="0,0,12,8"/>
-                            <CheckBox Content="不干预手动锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualLock}" FontSize="12" Margin="0,0,0,8"
-                                      ToolTip="手动按 Win+L 或系统锁屏后不自动解锁；关闭「离开后自动锁屏」时建议关闭此项"/>
-                            <CheckBox Content="不干预手动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualUnlock}" FontSize="12" Margin="0,0,12,8"
-                                      ToolTip="手动输入密码或 PIN 解锁后，设备离开时不自动锁屏"/>
-                            <CheckBox Content="空闲时才锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockOnlyWhenIdle}" FontSize="12" Margin="0,0,0,8"/>
-                            <CheckBox Content="有信号时仍锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockWhenSeen}" FontSize="12" Margin="0,0,12,0"
-                                      ToolTip="开启「不干预手动解锁」后，只要蓝牙曾经在旁边，信号断开仍会自动锁屏"/>
-                        </UniformGrid>
+                            <TextBlock Text="自动化开关" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextDisabledBrush}" Margin="2,0,0,8"/>
+                            <UniformGrid Grid.Row="1" Columns="2" Rows="4">
+                                <CheckBox Content="离开后自动锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoLock}" FontSize="12" Margin="0,0,12,10"/>
+                                <CheckBox Content="靠近后自动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoUnlock}" FontSize="12" Margin="0,0,0,10"/>
+                                <CheckBox Content="开机后自动运行" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.AutoStart}" FontSize="12" Margin="0,0,12,10"/>
+                                <CheckBox Content="不干预手动锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualLock}" FontSize="12" Margin="0,0,0,10"
+                                          ToolTip="手动按 Win+L 或系统锁屏后不自动解锁；关闭「离开后自动锁屏」时建议关闭此项"/>
+                                <CheckBox Content="不干预手动解锁" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.ManualUnlock}" FontSize="12" Margin="0,0,12,10"
+                                          ToolTip="手动输入密码或 PIN 解锁后，设备离开时不自动锁屏"/>
+                                <CheckBox Content="空闲时才锁定" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockOnlyWhenIdle}" FontSize="12" Margin="0,0,0,10"/>
+                                <CheckBox Content="有信号时仍锁屏" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Settings.LockWhenSeen}" FontSize="12" Margin="0,0,12,0"
+                                          ToolTip="开启「不干预手动解锁」后，只要蓝牙曾经在旁边，信号断开仍会自动锁屏"/>
+                            </UniformGrid>
 
-                        <TextBlock Grid.Row="3" Text="时间与信号" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextDisabledBrush}" Margin="2,0,0,8"/>
-                        <UniformGrid Grid.Row="4" Columns="2">
-                            <Border Style="{StaticResource SettingFieldStyle}" Margin="0,0,6,0">
-                                <Grid>
-                                    <TextBlock Text="离开后锁屏" Style="{StaticResource SettingLabelStyle}"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Text="{Binding Settings.LockDelay, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
-                                        <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                            <Border Style="{StaticResource SettingFieldStyle}" Margin="6,0,0,0">
-                                <Grid>
-                                    <TextBlock Text="空闲多久" Style="{StaticResource SettingLabelStyle}"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Text="{Binding Settings.IdleLockSeconds, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
-                                        <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </UniformGrid>
-                        <UniformGrid Grid.Row="6" Columns="2">
-                            <Border Style="{StaticResource SettingFieldStyle}" Margin="0,0,6,0">
-                                <Grid>
-                                    <TextBlock Text="靠近后解锁" Style="{StaticResource SettingLabelStyle}"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Text="{Binding Settings.UnlockDelay, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
-                                        <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                            <Border Style="{StaticResource SettingFieldStyle}" Margin="6,0,0,0">
-                                <Grid>
-                                    <TextBlock Text="操作前提示" Style="{StaticResource SettingLabelStyle}"
-                                               ToolTip="锁屏前右下角提示；解锁前在锁屏磁贴上提示"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Text="{Binding Settings.ActionWarnSeconds, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
-                                        <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </UniformGrid>
-                        <UniformGrid Grid.Row="8" Columns="2">
-                            <Border Style="{StaticResource SettingFieldStyle}" Margin="0,0,6,0">
-                                <Grid>
-                                    <TextBlock Text="信号阈值" Style="{StaticResource SettingLabelStyle}"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Text="{Binding Settings.RssiThreshold, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="48"/>
-                                        <TextBlock Text="dBm" Style="{StaticResource SettingUnitStyle}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                            <Border Style="{StaticResource SettingFieldStyle}" Margin="6,0,0,0">
-                                <Grid>
-                                    <TextBlock Text="滞后 / 丢失" Style="{StaticResource SettingLabelStyle}"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Text="{Binding Settings.HysteresisDb, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="36"/>
-                                        <TextBlock Text="dB" Style="{StaticResource SettingUnitStyle}" Margin="4,0,8,0"/>
-                                        <TextBox Text="{Binding Settings.PresenceTimeout, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="36"/>
-                                        <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </UniformGrid>
-                    </Grid>
+                            <TextBlock Grid.Row="3" Text="延迟与信号参数" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextDisabledBrush}" Margin="2,0,0,8"/>
+                            <UniformGrid Grid.Row="4" Columns="2">
+                                <Border Style="{StaticResource SettingFieldStyle}" Margin="0,0,6,0">
+                                    <Grid>
+                                        <TextBlock Text="离开后锁屏" Style="{StaticResource SettingLabelStyle}"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <TextBox Text="{Binding Settings.LockDelay, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
+                                            <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                                <Border Style="{StaticResource SettingFieldStyle}" Margin="6,0,0,0">
+                                    <Grid>
+                                        <TextBlock Text="空闲多久" Style="{StaticResource SettingLabelStyle}"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <TextBox Text="{Binding Settings.IdleLockSeconds, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
+                                            <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </UniformGrid>
+                            <UniformGrid Grid.Row="6" Columns="2">
+                                <Border Style="{StaticResource SettingFieldStyle}" Margin="0,0,6,0">
+                                    <Grid>
+                                        <TextBlock Text="靠近后解锁" Style="{StaticResource SettingLabelStyle}"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <TextBox Text="{Binding Settings.UnlockDelay, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
+                                            <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                                <Border Style="{StaticResource SettingFieldStyle}" Margin="6,0,0,0">
+                                    <Grid>
+                                        <TextBlock Text="操作前提示" Style="{StaticResource SettingLabelStyle}"
+                                                   ToolTip="锁屏前右下角提示；解锁前在锁屏磁贴上提示"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <TextBox Text="{Binding Settings.ActionWarnSeconds, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}"/>
+                                            <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </UniformGrid>
+                            <UniformGrid Grid.Row="8" Columns="2">
+                                <Border Style="{StaticResource SettingFieldStyle}" Margin="0,0,6,0">
+                                    <Grid>
+                                        <TextBlock Text="信号阈值" Style="{StaticResource SettingLabelStyle}"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <TextBox Text="{Binding Settings.RssiThreshold, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="48"/>
+                                            <TextBlock Text="dBm" Style="{StaticResource SettingUnitStyle}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                                <Border Style="{StaticResource SettingFieldStyle}" Margin="6,0,0,0">
+                                    <Grid>
+                                        <TextBlock Text="滞后 / 丢失" Style="{StaticResource SettingLabelStyle}"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <TextBox Text="{Binding Settings.HysteresisDb, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="36"/>
+                                            <TextBlock Text="dB" Style="{StaticResource SettingUnitStyle}" Margin="4,0,8,0"/>
+                                            <TextBox Text="{Binding Settings.PresenceTimeout, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SettingValueBoxStyle}" Width="36"/>
+                                            <TextBlock Text="秒" Style="{StaticResource SettingUnitStyle}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </UniformGrid>
+                        </Grid>
+                    </ScrollViewer>
                 </Border>
             </Grid>
         </Grid>

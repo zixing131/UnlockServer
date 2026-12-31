@@ -111,6 +111,13 @@ namespace UnlockServer.ViewModels
                     return "下一步：添加手机、手表或鼠标，靠近时解锁，离开时锁屏。";
                 if (!LocalUnlock.CanUnlock())
                     return "下一步：到「解锁」页填写 Windows 登录密码（不是 PIN），再点启用。";
+                if (LocalUnlock.IsProviderUpdateAvailable())
+                {
+                    var next = LocalUnlock.GetPackagedProviderVersion();
+                    return string.IsNullOrEmpty(next)
+                        ? "提示：检测到新版锁屏解锁组件，请到「解锁」页点「更新本机解锁」。"
+                        : $"提示：检测到新版锁屏解锁组件（{next}），请到「解锁」页点「更新本机解锁」。";
+                }
                 if (!Settings.AutoLock && !Settings.AutoUnlock)
                     return "下一步：到「规则」页打开自动锁屏或自动解锁。";
                 if (!Settings.AutoLock && Settings.AutoUnlock && Settings.ManualLock)
@@ -328,8 +335,10 @@ namespace UnlockServer.ViewModels
                 var enableLocalUnlock = !alreadyInstalled || !LocalUnlock.HasSavedCredential();
                 if (needsInstall)
                 {
+                    var nextVer = LocalUnlock.GetPackagedProviderVersion();
+                    var verText = string.IsNullOrEmpty(nextVer) ? "" : $"（{nextVer}）";
                     var confirmation = alreadyInstalled
-                        ? "发现不同版本的锁屏组件，需要管理员权限更新。更新后请重启 Windows。是否继续？"
+                        ? $"发现新版锁屏组件{verText}，需要管理员权限更新，更新后下次锁屏即生效。是否继续？"
                         : "将安装本机解锁组件，锁屏后可由本机直接解锁。是否继续？";
                     if (!MessageDialog.ShowConfirm(confirmation))
                         return;
@@ -356,7 +365,7 @@ namespace UnlockServer.ViewModels
                 }
                 RefreshLocalUnlockStatus();
                 if (needsInstall && alreadyInstalled)
-                    MessageDialog.ShowSuccess("本机解锁组件和密码已更新。请重启 Windows 以加载新组件。");
+                    MessageDialog.ShowSuccess("本机解锁组件和密码已更新，下次锁屏即生效（如仍为旧界面，重启 Windows 即可）。");
                 else if (enableLocalUnlock)
                     MessageDialog.ShowSuccess("本机解锁已启用。之后靠近绑定设备即可自动解锁，无需远程服务。");
                 else
@@ -670,7 +679,46 @@ namespace UnlockServer.ViewModels
                 CurrentRssi = "请先添加设备";
                 IsDeviceInRange = false;
             }
-            RefreshSetupHint();
+            RefreshLocalUnlockStatus();
+            CheckProviderUpdateOnStartup();
+        }
+
+        private void CheckProviderUpdateOnStartup()
+        {
+            if (LocalUnlock.AutoUpdatedOnStartup)
+            {
+                var ver = LocalUnlock.GetInstalledProviderVersion();
+                ToastService.Show(string.IsNullOrEmpty(ver)
+                    ? "已自动更新本机解锁组件，下次锁屏即生效。"
+                    : $"已自动更新本机解锁组件至 {ver}，下次锁屏即生效。");
+                return;
+            }
+
+            if (App.IsHideRun || !LocalUnlock.IsProviderRegistered() || !LocalUnlock.IsProviderUpdateAvailable())
+                return;
+
+            Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
+            {
+                if (!LocalUnlock.IsProviderUpdateAvailable()) return;
+                var current = LocalUnlock.GetInstalledProviderVersion();
+                var next = LocalUnlock.GetPackagedProviderVersion();
+                var range = !string.IsNullOrEmpty(next)
+                    ? (string.IsNullOrEmpty(current) ? $"（{next}）" : $"（{current} -> {next}）")
+                    : "";
+                if (!MessageDialog.ShowConfirm($"检测到新版锁屏解锁组件{range}，需要管理员权限自动覆盖更新，更新后下次锁屏即生效。是否立即更新？"))
+                    return;
+
+                if (LocalUnlock.RelaunchElevatedToInstall())
+                {
+                    RefreshLocalUnlockStatus();
+                    ToastService.Show("本机解锁组件已更新，下次锁屏即生效。");
+                }
+                else
+                {
+                    RefreshLocalUnlockStatus();
+                    ToastService.Show("锁屏组件未更新，可稍后到「解锁」页手动点击更新。");
+                }
+            }), DispatcherPriority.ApplicationIdle);
         }
 
         public Task CleanupAsync()

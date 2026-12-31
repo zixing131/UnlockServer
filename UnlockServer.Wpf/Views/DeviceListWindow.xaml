@@ -20,16 +20,15 @@
         <converters:RssiToWidthConverter x:Key="RssiToWidthConverter"/>
     </Window.Resources>
     
-    <!-- 主容器带圆角和阴影 -->
-    <Border Background="{StaticResource BackgroundBrush}" 
-            CornerRadius="12" 
+    <Border Background="{StaticResource WindowGradientBrush}"
+            CornerRadius="14"
             Margin="10"
             BorderBrush="{StaticResource BorderBrush}"
             BorderThickness="1">
         <Border.Effect>
-            <DropShadowEffect BlurRadius="20" ShadowDepth="0" Opacity="0.3" Color="Black"/>
+            <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.45" Color="Black"/>
         </Border.Effect>
-        
+
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -37,26 +36,23 @@
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            
-            <!-- 自定义标题栏 -->
-            <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}" 
-                    CornerRadius="12,12,0,0"
+
+            <Border Grid.Row="0" Background="{StaticResource TitleGradientBrush}"
+                    CornerRadius="14,14,0,0"
                     MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
-                <Grid Margin="16,12">
+                <Grid Margin="18,13">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    
-                    <!-- 标题 -->
+
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                        <TextBlock Text="🔍 搜索蓝牙设备" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
-                        <TextBlock Text="选择要绑定的设备" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                        <TextBlock Text="搜索蓝牙设备" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                        <TextBlock Text="选择附近或已配对的蓝牙设备进行绑定" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"/>
                     </StackPanel>
-                    
-                    <!-- 关闭按钮 -->
-                    <Button Grid.Column="1" Content="✕" 
-                            Style="{StaticResource IconButtonStyle}" 
+
+                    <Button Grid.Column="1" Content="✕"
+                            Style="{StaticResource IconButtonStyle}"
                             Click="CloseButton_Click"
                             Width="30" Height="30" FontSize="12"/>
                 </Grid>
@@ -82,11 +78,11 @@
                                      IsChecked="{Binding IsBLE}"
                                      FontSize="11" Padding="8,6"/>
                         
-                        <Button Content="🔄" 
-                                Style="{StaticResource IconButtonStyle}"
+                        <Button Content="刷新"
+                                Style="{StaticResource SecondaryButtonStyle}"
                                 Command="{Binding RefreshCommand}"
-                                ToolTip="刷新列表"
-                                Width="34" Height="34"
+                                ToolTip="重新扫描附近设备"
+                                FontSize="11" Padding="12,6"
                                 Margin="8,0,0,0"/>
                     </StackPanel>
                     <TextBlock Text="{Binding ScanHint}" FontSize="10"
@@ -105,11 +101,12 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             
-                            <!-- 搜索图标 -->
-                            <TextBlock Grid.Column="0" Text="🔍" FontSize="13" 
-                                       HorizontalAlignment="Center"
-                                       VerticalAlignment="Center"
-                                       Foreground="{StaticResource TextSecondaryBrush}"/>
+                            <Path Grid.Column="0"
+                                  Data="M10,2 A8,8 0 1,0 10,18 A8,8 0 1,0 10,2 M15.8,15.8 L20,20"
+                                  Stroke="{StaticResource TextDisabledBrush}" StrokeThickness="1.8"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  Width="14" Height="14" Stretch="Uniform"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             
                             <!-- 输入框 -->
                             <TextBox Grid.Column="1"
@@ -174,12 +171,12 @@
                     <!-- 扫描中提示（仅列表为空时显示） -->
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="{Binding ShowScanningHint, Converter={StaticResource BoolToVisibilityConverter}}">
-                        <Border Width="50" Height="50" CornerRadius="25" 
-                                Background="{StaticResource SurfaceBrush}"
+                        <Border Width="48" Height="48" CornerRadius="24"
+                                Background="{StaticResource PrimaryTintBrush}"
                                 Margin="0,0,0,10">
-                            <TextBlock Text="📡" FontSize="22" 
-                                       HorizontalAlignment="Center" 
-                                       VerticalAlignment="Center"/>
+                            <Path Data="M7,2 L13,7 L9.5,10 L13,13 L7,18 L7,11.5 L4,14 L3,13 L6.5,10 L3,7 L4,6 L7,8.5 Z M8.5,5.3 L8.5,8.7 L10.7,7 Z M8.5,11.3 L8.5,14.7 L10.7,13 Z"
+                                  Fill="{StaticResource PrimaryLightBrush}" Stretch="Uniform"
+                                  Width="18" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <TextBlock Text="正在扫描附近设备..." 
                                    FontSize="12"
@@ -208,21 +205,21 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     
-                                    <!-- 设备图标 -->
-                                    <Border Grid.Column="0" 
-                                            Width="42" Height="42" 
-                                            CornerRadius="21"
-                                            Background="{StaticResource SurfaceBrush}"
+                                    <Border Grid.Column="0"
+                                            Width="38" Height="38"
+                                            CornerRadius="19"
+                                            Background="{StaticResource PrimaryTintBrush}"
                                             Margin="0,0,12,0">
-                                        <TextBlock FontSize="18" 
-                                                   HorizontalAlignment="Center" 
+                                        <TextBlock FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PrimaryLightBrush}"
+                                                   HorizontalAlignment="Center"
                                                    VerticalAlignment="Center">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
-                                                    <Setter Property="Text" Value="📱"/>
+                                                    <Setter Property="Text" Value="BT"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding Type}" Value="BLE">
-                                                            <Setter Property="Text" Value="📡"/>
+                                                            <Setter Property="Text" Value="BLE"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -303,8 +300,8 @@
                         Click="CancelButton_Click"
                         Padding="0,10"/>
                 
-                <Button Grid.Column="2" 
-                        Content="✓ 确定选择" 
+                <Button Grid.Column="2"
+                        Content="确定绑定"
                         Style="{StaticResource PrimaryButtonStyle}"
                         Command="{Binding SelectCommand}"
                         Padding="0,10"/>

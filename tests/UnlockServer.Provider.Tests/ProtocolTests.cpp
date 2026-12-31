@@ -13,7 +13,8 @@ static DWORD testConsole = 0xFFFFFFFF;
 static bool failStopEvent = false;
 static bool failWorkerStart = false;
 static LONG failWorkerWait = 0;
-static LONG mouseDowns = 0;
+static LONG mouseEvents = 0;
+static LONG keyboardDismisses = 0;
 static ULONGLONG testUptime = 0;
 static ULONGLONG testFileTime = 0;
 static int workerStarts = 0;
@@ -68,11 +69,14 @@ static UINT TestSendInput(UINT count, LPINPUT input, int)
 {
     for (UINT i = 0; i < count; ++i)
     {
-        if (input[i].type == INPUT_MOUSE && (input[i].mi.dwFlags & MOUSEEVENTF_LEFTDOWN))
-            InterlockedIncrement(&mouseDowns);
+        if (input[i].type == INPUT_MOUSE)
+            InterlockedIncrement(&mouseEvents);
+        else if (input[i].type == INPUT_KEYBOARD && (input[i].ki.dwFlags & KEYEVENTF_KEYUP) == 0)
+            InterlockedIncrement(&keyboardDismisses);
     }
     return count;
 }
+static EXECUTION_STATE TestSetThreadExecutionState(EXECUTION_STATE) { return ES_CONTINUOUS; }
 static DWORD TestConsoleId() { return testConsole; }
 static ULONGLONG TestTickCount64() { return testUptime ? testUptime : GetTickCount64(); }
 static void TestSystemTimeAsFileTime(FILETIME* time)
@@ -101,6 +105,7 @@ static HRESULT TestKnownFolderPath(REFKNOWNFOLDERID folder, DWORD, HANDLE, PWSTR
 #define EnumWindows TestEnumWindows
 #define EnumDesktopWindows TestEnumDesktopWindows
 #define SendInput TestSendInput
+#define SetThreadExecutionState TestSetThreadExecutionState
 #define WTSGetActiveConsoleSessionId TestConsoleId
 #define GetTickCount64 TestTickCount64
 #define GetSystemTimeAsFileTime TestSystemTimeAsFileTime
@@ -373,14 +378,17 @@ static void CheckWatcherOwnership()
 
     events.calls = 0;
     events.stopOnCallback = false;
-    InterlockedExchange(&mouseDowns, 0);
+    InterlockedExchange(&mouseEvents, 0);
+    InterlockedExchange(&keyboardDismisses, 0);
     Check(SUCCEEDED(provider->Advise(&events, 42)), "watcher can restart after reentrant UnAdvise");
     Request(NowDotNetTicks());
-    WaitForCallbacks(events, 2);
+    WaitForCallbacks(events, 3);
     provider->UnAdvise();
     CheckWorkerExited("regular UnAdvise stops the independent worker");
-    Check(events.calls >= 2 && InterlockedCompareExchange(&mouseDowns, 0, 0) == 2,
-        "one pending request retries notification but only runs one wallpaper animation");
+    Check(events.calls >= 2 &&
+        InterlockedCompareExchange(&mouseEvents, 0, 0) == 0 &&
+        InterlockedCompareExchange(&keyboardDismisses, 0, 0) == 1,
+        "pending request notifies immediately without mouse swipe and sends one keyboard dismiss fallback");
     DeleteFileW(Paths().request.c_str());
     provider->Release();
 }

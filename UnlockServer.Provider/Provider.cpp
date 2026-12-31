@@ -283,18 +283,15 @@ private:
     HDESK _input = nullptr;
 };
 
-static void SendAbsMouse(int x, int y, DWORD extraFlags)
+static void SendDismissKey(WORD vk)
 {
-    int w = GetSystemMetrics(SM_CXSCREEN);
-    int h = GetSystemMetrics(SM_CYSCREEN);
-    if (w <= 0) w = 1920;
-    if (h <= 0) h = 1080;
-    INPUT in = {};
-    in.type = INPUT_MOUSE;
-    in.mi.dx = (LONG)((x * 65535LL) / w);
-    in.mi.dy = (LONG)((y * 65535LL) / h);
-    in.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | extraFlags;
-    SendInput(1, &in, sizeof(INPUT));
+    INPUT inputs[2] = {};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = vk;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = vk;
+    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, inputs, sizeof(INPUT));
 }
 
 static BOOL CALLBACK EnumLockWnd(HWND hwnd, LPARAM lp)
@@ -315,19 +312,16 @@ static BOOL CALLBACK EnumLockWnd(HWND hwnd, LPARAM lp)
     if (out && !*out)
         *out = hwnd;
 
-    RECT rc = {};
-    GetWindowRect(hwnd, &rc);
-    LPARAM pos = MAKELPARAM((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
-    PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, pos);
-    PostMessageW(hwnd, WM_LBUTTONUP, 0, pos);
     PostMessageW(hwnd, WM_KEYDOWN, VK_SPACE, 0);
     PostMessageW(hwnd, WM_KEYUP, VK_SPACE, 0);
     return TRUE;
 }
 
-static void DismissLockWallpaper(HANDLE stop)
+static void WakeAndDismissLockCurtain(HANDLE stop)
 {
     if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
+    // 先唤醒熄屏显示器，避免通过移动鼠标唤醒。
+    SetThreadExecutionState(ES_DISPLAY_REQUIRED);
     InputDesktopAttachment desktop;
 
     HWND lockWnd = nullptr;
@@ -338,29 +332,10 @@ static void DismissLockWallpaper(HANDLE stop)
     if (lockWnd)
         SetForegroundWindow(lockWnd);
 
-    int w = GetSystemMetrics(SM_CXSCREEN);
-    int h = GetSystemMetrics(SM_CYSCREEN);
-    if (w <= 0) w = 1920;
-    if (h <= 0) h = 1080;
-    int x = w / 2;
-
     if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
-    int y = h - 30;
-    SendAbsMouse(x, y, MOUSEEVENTF_LEFTDOWN);
-    bool stopped = WaitForSingleObject(stop, 20) != WAIT_TIMEOUT;
-    for (int i = 1; i <= 10 && !stopped; i++)
-    {
-        y = h - 30 - i * (h / 12);
-        SendAbsMouse(x, y, 0);
-        stopped = WaitForSingleObject(stop, 12) != WAIT_TIMEOUT;
-    }
-    SendAbsMouse(x, stopped ? y : 40, MOUSEEVENTF_LEFTUP);
-    if (stopped || WaitForSingleObject(stop, 30) != WAIT_TIMEOUT) return;
-    SendAbsMouse(x, h / 2, 0);
-    SendAbsMouse(x, h / 2, MOUSEEVENTF_LEFTDOWN);
-    SendAbsMouse(x, h / 2, MOUSEEVENTF_LEFTUP);
-
-    ProvLog("DismissLockWallpaper");
+    // 发送一次键盘按键触发 Windows 原生锁屏壁纸收起动画，不再模拟鼠标拖拽或点击。
+    SendDismissKey(lockWnd ? VK_SPACE : VK_ESCAPE);
+    ProvLog("WakeAndDismissLockCurtain");
 }
 
 static void PulseUnlock()
@@ -1228,7 +1203,8 @@ private:
         bool warnActive = false;
         int lastRemain = -1;
         int lastHintCode = 0;
-        unsigned long long lastAnimatedRequest = 0;
+        unsigned long long lastRequested = 0;
+        unsigned long long lastDismissedRequest = 0;
         while (true)
         {
             DWORD wait = WaitForMultipleObjects(pulse ? 2 : 1, waits, FALSE, 400);
@@ -1253,17 +1229,24 @@ private:
 
             if (warningStarted && !state->IsStopping())
             {
-                DismissLockWallpaper(state->stop);
+                WakeAndDismissLockCurtain(state->stop);
                 ProvLog("pending unlock, show countdown");
             }
 
             unsigned long long request = 0;
             if (IsUnlockRequested(&request) && !state->IsStopping())
             {
-                if (request != lastAnimatedRequest)
+                if (request != lastRequested)
                 {
-                    lastAnimatedRequest = request;
-                    DismissLockWallpaper(state->stop);
+                    // 先直接通知 LogonUI 自动登录，大多数情况下无需收起锁屏壁纸即可秒解。
+                    lastRequested = request;
+                    SetThreadExecutionState(ES_DISPLAY_REQUIRED);
+                }
+                else if (request != lastDismissedRequest)
+                {
+                    // 若 400ms 后仍未消费请求（锁屏壁纸挡住了 LogonUI），再发一次原生按键收起壁纸。
+                    lastDismissedRequest = request;
+                    WakeAndDismissLockCurtain(state->stop);
                 }
                 ProvLog("CredentialsChanged");
                 state->Post(Reenumerate);

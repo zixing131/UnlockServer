@@ -79,19 +79,19 @@ namespace UnlockServer.Views
         {
             return new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(26, 26, 38)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(76, 141, 255)),
+                Background = new SolidColorBrush(Color.FromRgb(22, 29, 46)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(42, 54, 82)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(18, 14, 18, 14),
+                Padding = new Thickness(18, 13, 18, 13),
                 Margin = new Thickness(10),
                 MaxWidth = 380,
                 Cursor = Cursors.Hand,
                 Effect = new DropShadowEffect
                 {
-                    BlurRadius = 18,
+                    BlurRadius = 22,
                     ShadowDepth = 0,
-                    Opacity = 0.45,
+                    Opacity = 0.5,
                     Color = Colors.Black
                 }
             };

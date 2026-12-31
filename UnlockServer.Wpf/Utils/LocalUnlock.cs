@@ -42,6 +42,13 @@ namespace UnlockServer
 
         public static string ProviderDllName = "UnlockServer.Provider.dll";
 
+        public static bool AutoUpdatedOnStartup { get; private set; }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+        private const uint MoveFileDelayUntilReboot = 0x4;
+
         public static bool IsAdministrator()
         {
             try
@@ -102,10 +109,42 @@ namespace UnlockServer
             return IsProviderRegistered() && HasSavedCredential();
         }
 
+        public static string GetInstalledProviderVersion() => ReadProviderVersion(GetSecureDllPath());
+
+        public static string GetPackagedProviderVersion() => ReadProviderVersion(FindProviderDll());
+
+        internal static string ReadProviderVersion(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return "";
+            try
+            {
+                var info = FileVersionInfo.GetVersionInfo(path);
+                if (info.FileMajorPart == 0 && info.FileMinorPart == 0 && info.FileBuildPart == 0)
+                    return "";
+                return $"v{info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
         public static string StatusText()
         {
             if (CanUnlock())
-                return "本机解锁已启用";
+            {
+                if (IsProviderUpdateAvailable())
+                {
+                    var next = GetPackagedProviderVersion();
+                    return string.IsNullOrEmpty(next)
+                        ? "本机解锁已启用（检测到新版组件，请更新）"
+                        : $"本机解锁已启用（发现新版组件 {next}，请更新）";
+                }
+                var current = GetInstalledProviderVersion();
+                return string.IsNullOrEmpty(current)
+                    ? "本机解锁已启用"
+                    : $"本机解锁已启用（组件 {current}）";
+            }
             if (IsProviderRegistered() && !HasSavedCredential())
                 return "组件已安装，请填写 Windows 密码";
             if (HasLocalUnlockArtifacts())
@@ -380,7 +419,13 @@ namespace UnlockServer
                 if (!IsProviderRegistered()) return;
 
                 if (IsProviderUpdateAvailable())
-                    RunElevatedInstall();
+                {
+                    if (RunElevatedInstall() == 0)
+                    {
+                        AutoUpdatedOnStartup = true;
+                        LogHelper.WriteLine($"启动时已自动更新本机解锁组件: {GetInstalledProviderVersion()}");
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -459,6 +504,7 @@ namespace UnlockServer
                 TryDeleteFile(Path.Combine(DataDir, "provider.log"));
 
                 var dest = GetSecureDllPath();
+                CleanupRetiredFiles(dest);
                 removed &= TryRemovePublishedFiles(dest);
                 try
                 {
@@ -563,14 +609,43 @@ namespace UnlockServer
                 // Keep the installed file available until permissions and registration are ready.
                 register();
                 if (File.Exists(installed))
-                    File.Replace(stage, installed, null);
+                {
+                    try
+                    {
+                        File.Replace(stage, installed, null);
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        // 若其他会话的 LogonUI 正占用旧 DLL，Windows 允许将已加载 DLL 重命名后放入新文件，旧文件待重启清理。
+                        var retired = installed + "." + Guid.NewGuid().ToString("N") + ".old";
+                        File.Move(installed, retired);
+                        File.Move(stage, installed);
+                        MoveFileExW(retired, null, MoveFileDelayUntilReboot);
+                    }
+                }
                 else
+                {
                     File.Move(stage, installed);
+                }
+                CleanupRetiredFiles(installed);
             }
             finally
             {
                 TryDeleteFile(stage);
             }
+        }
+
+        private static void CleanupRetiredFiles(string destination)
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(destination);
+                var prefix = Path.GetFileName(destination) + ".";
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                foreach (var old in Directory.GetFiles(dir, prefix + "*.old"))
+                    TryDeleteFile(old);
+            }
+            catch { }
         }
 
         private static string FindProviderDll()

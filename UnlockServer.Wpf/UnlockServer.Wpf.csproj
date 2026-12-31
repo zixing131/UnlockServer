@@ -54,7 +54,7 @@
     <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Security" />
     <Reference Include="System.Runtime.WindowsRuntime">
-      <HintPath>..\UnlockServer\References\System.Runtime.WindowsRuntime.dll</HintPath>
+      <HintPath>References\System.Runtime.WindowsRuntime.dll</HintPath>
     </Reference>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xml" />
@@ -63,7 +63,7 @@
       <RequiredTargetFramework>4.0</RequiredTargetFramework>
     </Reference>
     <Reference Include="Windows">
-      <HintPath>..\UnlockServer\References\Windows.winmd</HintPath>
+      <HintPath>References\Windows.winmd</HintPath>
     </Reference>
     <Reference Include="WindowsBase" />
     <Reference Include="PresentationCore" />

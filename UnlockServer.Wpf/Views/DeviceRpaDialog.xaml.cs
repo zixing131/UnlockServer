@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Navigation;
 using UnlockServer.Models;
 using UnlockServer.Services;
 
@@ -21,7 +23,17 @@ namespace UnlockServer.Views
             IrkTextBox.Text = device.IrkHex ?? "";
             EncKeyTextBox.Text = device.EncKeyHex ?? "";
             RequireLidOpenCheckBox.IsChecked = device.RequireLidOpen;
-            ImportStatusText.Text = "支持从 wair-pods / WPods 或管理员模式蓝牙注册表读取";
+            ImportStatusText.Text = "可自动读取 wair-pods 缓存密钥或蓝牙注册表 IRK";
+        }
+
+        private void WairPodsLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
+            }
+            catch { }
+            e.Handled = true;
         }
 
         private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -35,7 +47,7 @@ namespace UnlockServer.Views
             var imported = AirPodsKeyImporter.TryImport(_device.Address);
             if (imported == null)
             {
-                ImportStatusText.Text = "未找到该设备的本机 IRK，请手动输入或先在 wair-pods 中连接一次。";
+                ImportStatusText.Text = "未找到该设备的本机 IRK。请先安装并在 wair-pods 中连接一次该 AirPods，或手动输入 32 位十六进制 IRK。";
                 return;
             }
 

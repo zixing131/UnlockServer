@@ -38,14 +38,16 @@ namespace UnlockServer.Services
 
         public static ImportedBluetoothKeys TryImportFromWairPods(string normalizedAddress)
         {
+            var tempDir = Path.GetTempPath();
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             var candidates = new[]
             {
+                new Tuple<string, string>(Path.Combine(tempDir, "wair-pods-profile", "keys.bin"), "wair-pods"),
+                new Tuple<string, string>(Path.Combine(localAppData, "WPods", "keys.bin"), "wair-pods (WPods)"),
                 new Tuple<string, string>(Path.Combine(localAppData, "wair-pods", "keys.bin"), "wair-pods"),
-                new Tuple<string, string>(Path.Combine(localAppData, "WPods", "keys.bin"), "WPods"),
+                new Tuple<string, string>(Path.Combine(appData, "WPods", "keys.bin"), "wair-pods (WPods)"),
                 new Tuple<string, string>(Path.Combine(appData, "wair-pods", "keys.bin"), "wair-pods"),
-                new Tuple<string, string>(Path.Combine(appData, "WPods", "keys.bin"), "WPods"),
             };
 
             foreach (var candidate in candidates)

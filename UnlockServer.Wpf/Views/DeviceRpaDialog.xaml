@@ -11,13 +11,13 @@
         ResizeMode="NoResize"
         ShowInTaskbar="False">
 
-    <Border Background="{StaticResource BackgroundBrush}"
-            CornerRadius="12"
+    <Border Background="{StaticResource WindowGradientBrush}"
+            CornerRadius="14"
             Margin="10"
             BorderBrush="{StaticResource BorderBrush}"
             BorderThickness="1">
         <Border.Effect>
-            <DropShadowEffect BlurRadius="20" ShadowDepth="0" Opacity="0.4" Color="Black"/>
+            <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.48" Color="Black"/>
         </Border.Effect>
 
         <Grid>
@@ -27,8 +27,8 @@
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}"
-                    CornerRadius="12,12,0,0"
+            <Border Grid.Row="0" Background="{StaticResource TitleGradientBrush}"
+                    CornerRadius="14,14,0,0"
                     MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                 <Grid Margin="18,12">
                     <Grid.ColumnDefinitions>
@@ -45,8 +45,21 @@
             </Border>
 
             <StackPanel Grid.Row="1" Margin="18,14,18,14">
-                <TextBlock Text="配置 32 位十六进制 IRK 后，可解析 AirPods / iPhone 轮换的随机 BLE MAC，并在未建立经典蓝牙连接前识别 AirPods 开盒与合盖状态。"
-                           FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="已连接电脑时会自动解锁，无需 IRK；仅在 AirPods 未连接电脑（例如仍连着手机）但希望靠近开盒即解锁时，才需要配置 IRK。"
+                                   FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                        <TextBlock FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap">
+                            <Run Text="Windows 限制普通程序直接读取 AirPods 密钥，可安装开源工具 wair-pods 并连接一次耳机后点下方「自动读取密钥」："/>
+                            <Hyperlink NavigateUri="https://github.com/Yurcek/wair-pods/releases/latest"
+                                       Foreground="{StaticResource PrimaryLightBrush}"
+                                       RequestNavigate="WairPodsLink_RequestNavigate">
+                                <Run Text="下载 wair-pods (GitHub)"/>
+                            </Hyperlink>
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
 
                 <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
