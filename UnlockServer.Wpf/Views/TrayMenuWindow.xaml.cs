@@ -68,18 +68,23 @@ namespace UnlockServer.Views
             double workRight = screen.WorkingArea.Right / scaleX;
             double workBottom = screen.WorkingArea.Bottom / scaleY;
 
-            // 默认居中对齐鼠标上方，超出工作区边缘时自动贴边
-            double targetLeft = cursorX - ActualWidth / 2.0;
-            double targetTop = cursorY - ActualHeight + 4;
+            // 外层 Border 有 10px 阴影留白，定位时扣除留白让菜单卡片紧贴任务栏上方
+            const double shadowMargin = 10.0;
+            double visibleBottomOffset = ActualHeight - shadowMargin;
 
-            if (targetLeft + ActualWidth > workRight - 4)
-                targetLeft = workRight - ActualWidth - 4;
-            if (targetLeft < workLeft + 4)
-                targetLeft = workLeft + 4;
-            if (targetTop < workTop + 4)
-                targetTop = cursorY + 4;
-            if (targetTop + ActualHeight > workBottom - 4)
-                targetTop = workBottom - ActualHeight - 4;
+            double targetLeft = cursorX - ActualWidth / 2.0;
+            double targetTop = cursorY >= workBottom
+                ? workBottom - visibleBottomOffset - 2
+                : cursorY - visibleBottomOffset - 4;
+
+            if (targetLeft + ActualWidth - shadowMargin > workRight - 6)
+                targetLeft = workRight - ActualWidth + shadowMargin - 6;
+            if (targetLeft + shadowMargin < workLeft + 6)
+                targetLeft = workLeft - shadowMargin + 6;
+            if (targetTop + shadowMargin < workTop + 6)
+                targetTop = cursorY - shadowMargin + 6;
+            if (targetTop + visibleBottomOffset > workBottom - 2)
+                targetTop = workBottom - visibleBottomOffset - 2;
 
             Left = targetLeft;
             Top = targetTop;
